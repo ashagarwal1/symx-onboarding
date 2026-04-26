@@ -68,18 +68,24 @@ function clearState() {
 }
 
 // ── MAIN APP ─────────────────────────────────────────────────────────────────
-export default function App() {
+export default function App({ session = {}, onLogout, onBack }) {
   const saved = loadState();
+  const isInternal = session?.userType === "internal";
+
+  // Merge session pre-fills with saved state — session wins for fresh logins
+  const initialForm = Object.keys(saved?.formData || {}).length > 0
+    ? saved.formData
+    : { ...(session?.formData || {}) };
 
   const [activeSection, setActiveSection] = useState(0);
-  const [formData, setFormData]   = useState(saved?.formData   || {});
+  const [formData, setFormData]   = useState(initialForm);
   const [fleet, setFleet]         = useState(saved?.fleet       || [EMPTY_VEHICLE()]);
   const [stakeholders, setStakeholders] = useState(saved?.stakeholders || [EMPTY_STAKEHOLDER()]);
   const [products, setProducts]   = useState(saved?.products   || {});
   const [aiOutput, setAiOutput]   = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [slackStatus, setSlackStatus] = useState(null); // null | "sending" | "sent" | "error"
+  const [slackStatus, setSlackStatus] = useState(null);
   const [saveIndicator, setSaveIndicator] = useState(false);
   const topRef = useRef(null);
   const saveTimer = useRef(null);
@@ -481,14 +487,18 @@ RULES: Only reference products from this list: ${soldProducts.join(",")||"none"}
       {/* Header */}
       <header className="header" ref={topRef}>
         <div className="header-left">
+          {onBack && <button onClick={onBack} style={{ background:"transparent",border:"none",color:"#4a6080",cursor:"pointer",fontSize:13,marginRight:4,fontFamily:"inherit" }}>← Dashboard</button>}
           <div className="logo">S</div>
           <div>
             <div className="logo-name">SymX.AI</div>
-            <div className="logo-sub">Customer Intelligence Onboarding</div>
+            <div className="logo-sub">{isInternal ? "Internal Onboarding Tool" : "Customer Intelligence Onboarding"}</div>
           </div>
+          {isInternal && <span style={{ background:"#0c2a1c",color:"#34d399",border:"1px solid #1a4a30",borderRadius:10,fontSize:10,fontWeight:700,padding:"2px 8px",marginLeft:8 }}>SymX Internal</span>}
         </div>
         <div className="header-right">
           {saveIndicator && <span className="save-badge">✓ Saved</span>}
+          {session?.name && <span style={{ fontSize:12,color:"#4a6080" }}>{session.name}</span>}
+          {onLogout && <button onClick={onLogout} style={{ background:"transparent",border:"1px solid #1a2f4a",color:"#4a6080",borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer",fontFamily:"inherit" }}>Sign out</button>}
           <div className="progress-badge">{progress}%</div>
         </div>
       </header>
@@ -565,7 +575,7 @@ RULES: Only reference products from this list: ${soldProducts.join(",")||"none"}
 
         {/* Content */}
         <main className="content">
-          {activeSection === 0  && <SectionCompany data={formData} set={set} />}
+          {activeSection === 0  && <SectionCompany data={formData} set={set} sites={session?.sites || []} />}
           {activeSection === 1  && <SectionProducts products={products} toggle={toggleProduct} soldProducts={soldProducts} />}
           {activeSection === 2  && <SectionStakeholders stakeholders={stakeholders} shAdd={shAdd} shSet={shSet} shDel={shDel} isCritical={criticalSections.stakeholders} />}
           {activeSection === 3  && <SectionFleet fleet={fleet} fleetAdd={fleetAdd} fleetSet={fleetSet} fleetDel={fleetDel} fleetDup={fleetDup} handleCSVImport={handleCSVImport} isCritical={criticalSections.fleet} />}
@@ -664,7 +674,7 @@ const COUNTRY_DATA = {
 };
 
 // ── SECTION: COMPANY ──────────────────────────────────────────────────────────
-function SectionCompany({ data, set }) {
+function SectionCompany({ data, set, sites = [] }) {
   const handleCountryChange = (v) => {
     set("country", v);
     const lookup = COUNTRY_DATA[v.toLowerCase().trim()];
@@ -690,7 +700,17 @@ function SectionCompany({ data, set }) {
       <div className="card">
         <div className="grid2">
           <Field label="Company / Customer Name" required><Inp value={data.company_name} onChange={v => set("company_name", v)} placeholder="e.g. Fresnillo PLC" /></Field>
-          <Field label="Mine / Site Name" required><Inp value={data.site_name} onChange={v => set("site_name", v)} placeholder="e.g. Juanicipio" /></Field>
+          <Field label="Mine / Site Name" required>
+            {sites.length > 0 ? (
+              <select className="inp" value={data.site_name || ""} onChange={e => set("site_name", e.target.value)}>
+                <option value="">Select site...</option>
+                {sites.map(s => <option key={s} value={s}>{s}</option>)}
+                <option value="__other">Other / New site</option>
+              </select>
+            ) : (
+              <Inp value={data.site_name} onChange={v => set("site_name", v)} placeholder="e.g. Juanicipio" />
+            )}
+          </Field>
           <Field label="Country" required>
             <Inp value={data.country} onChange={handleCountryChange} placeholder="e.g. Mexico" list="country-list" />
             <datalist id="country-list">
@@ -1177,7 +1197,7 @@ function SectionDocuments({ data, set }) {
   return (
     <div>
       <SectionHeader icon="📄" title="Documents & Manuals" tag="customer"
-        subtitle="Share links or confirm documents will be emailed. O&M manuals are read by Claude to extract the full sensor list and communication protocols for each machine." />
+        subtitle="Share links or confirm documents will be emailed. O&M manuals are parsed by SymX to extract the full sensor list and communication protocols for each machine." />
       <div className="card">
         <div className="ai-note">⚡ SymX reads O&M manuals and extracts sensor lists, CAN protocol maps, and maintenance intervals — automatically. Paste a link or confirm email delivery.</div>
         {docs.map(d => (
