@@ -41,7 +41,7 @@ const SECTIONS = [
   { id: "symx_pm",      label: "PM & Installation",       icon: "📋", owner: "symx",     team: "Amit" },
   { id: "symx_iot",     label: "IoT, Firmware & Connectivity", icon: "🔌", owner: "symx", team: "Amit + Ajaypal" },
   { id: "symx_data",    label: "Data Engineering",        icon: "🧱", owner: "symx",     team: "Mayank" },
-  { id: "intelligence", label: "AI Intelligence Brief",   icon: "🧠", owner: "ai" },
+  { id: "intelligence", label: "SymX Intelligence Brief", icon: "⚡", owner: "ai" },
 ];
 
 const EMPTY_VEHICLE = () => ({
@@ -106,16 +106,53 @@ export default function App() {
     setFleet(p => [...p.slice(0, idx + 1), copy, ...p.slice(idx + 1)]);
   };
 
-  // CSV bulk import
+  // CSV bulk import — intelligent column mapper handles any language / format
   const handleCSVImport = (text) => {
     const lines = text.trim().split("\n");
-    const headers = lines[0].split(",").map(h => h.trim().toLowerCase().replace(/\s+/g,"_"));
-    const rows = lines.slice(1).filter(l => l.trim()).map(line => {
-      const vals = line.split(",");
-      const obj = EMPTY_VEHICLE();
-      headers.forEach((h, i) => { if (obj.hasOwnProperty(h)) obj[h] = (vals[i] || "").trim(); });
-      return obj;
+    if (lines.length < 2) return;
+
+    const rawHeaders = lines[0].split(",").map(h => h.trim().toLowerCase()
+      .replace(/[áàâä]/g,"a").replace(/[éèêë]/g,"e").replace(/[íìîï]/g,"i")
+      .replace(/[óòôö]/g,"o").replace(/[úùûü]/g,"u").replace(/[\s\-_.]+/g,"_"));
+
+    // Alias map: any variant → our canonical field name
+    const ALIASES = {
+      make: ["make","marca","fabricante","oem","manufacturer","brand"],
+      model: ["model","modelo","modello","modell","mod","tipo_de_equipo","tipo","type","vehicle_type","equipment_type","equipo"],
+      serial: ["serial","serial_number","numero_de_serie","serie","sn","s/n","chassis"],
+      asset_id: ["asset_id","asset","unit_id","unit","nombre","name","id","no","numero","number","fleet_no","fleet_number","equipo_id","matricula","placa"],
+      year: ["year","año","ano","yr","year_of_manufacture"],
+      protocol: ["protocol","protocolo","can","bus"],
+      payload_sensor: ["payload","payload_sensor","carga","weighing"],
+      tpms: ["tpms","tire_pressure","presion"],
+      manual_url: ["manual","manual_url","om_manual","mantenimiento"],
+    };
+
+    // Build header→field mapping
+    const colMap = rawHeaders.map(h => {
+      for (const [field, aliases] of Object.entries(ALIASES)) {
+        if (aliases.some(a => h.includes(a) || a.includes(h))) return field;
+      }
+      return null;
     });
+
+    const rows = lines.slice(1).filter(l => l.trim()).map(line => {
+      // Handle quoted CSV values
+      const vals = line.match(/(".*?"|[^,]+|(?<=,)(?=,)|(?<=,)$|^(?=,))/g) || line.split(",");
+      const obj = EMPTY_VEHICLE();
+      colMap.forEach((field, i) => {
+        if (field && obj.hasOwnProperty(field)) {
+          obj[field] = (vals[i] || "").replace(/^"|"$/g,"").trim();
+        }
+      });
+      // If make is still empty but model has "Sandvik TH551i" style, split it
+      if (!obj.make && obj.model) {
+        const parts = obj.model.trim().split(/\s+/);
+        if (parts.length >= 2) { obj.make = parts[0]; obj.model = parts.slice(1).join(" "); }
+      }
+      return obj;
+    }).filter(r => r.make || r.model || r.asset_id);
+
     if (rows.length) setFleet(rows);
   };
 
@@ -476,9 +513,9 @@ function SectionHeader({ icon, title, subtitle, tag }) {
   );
 }
 
-function Field({ label, required, children, half }) {
+function Field({ label, required, children }) {
   return (
-    <div className={`field ${half ? "half" : ""}`}>
+    <div className="field">
       <label className="field-label">{label}{required && <span className="req">*</span>}</label>
       {children}
     </div>
@@ -501,19 +538,76 @@ function Sel({ value, onChange, options, placeholder = "Select..." }) {
   );
 }
 
+// ── COUNTRY → TIMEZONE / UOM / CURRENCY LOOKUP ───────────────────────────────
+const COUNTRY_DATA = {
+  "australia":        { tz: "Australia/Perth",      uom: "Metric",   region: "Western Australia" },
+  "canada":           { tz: "America/Toronto",       uom: "Metric",   region: "Ontario" },
+  "chile":            { tz: "America/Santiago",      uom: "Metric",   region: "" },
+  "peru":             { tz: "America/Lima",          uom: "Metric",   region: "" },
+  "mexico":           { tz: "America/Mexico_City",   uom: "Metric",   region: "" },
+  "brazil":           { tz: "America/Sao_Paulo",     uom: "Metric",   region: "" },
+  "colombia":         { tz: "America/Bogota",        uom: "Metric",   region: "" },
+  "argentina":        { tz: "America/Argentina/Buenos_Aires", uom: "Metric", region: "" },
+  "indonesia":        { tz: "Asia/Jakarta",          uom: "Metric",   region: "" },
+  "philippines":      { tz: "Asia/Manila",           uom: "Metric",   region: "" },
+  "south africa":     { tz: "Africa/Johannesburg",   uom: "Metric",   region: "" },
+  "ghana":            { tz: "Africa/Accra",          uom: "Metric",   region: "" },
+  "tanzania":         { tz: "Africa/Dar_es_Salaam",  uom: "Metric",   region: "" },
+  "zambia":           { tz: "Africa/Lusaka",         uom: "Metric",   region: "" },
+  "democratic republic of congo": { tz: "Africa/Kinshasa", uom: "Metric", region: "" },
+  "drc":              { tz: "Africa/Kinshasa",       uom: "Metric",   region: "" },
+  "mongolia":         { tz: "Asia/Ulaanbaatar",      uom: "Metric",   region: "" },
+  "kazakhstan":       { tz: "Asia/Almaty",           uom: "Metric",   region: "" },
+  "india":            { tz: "Asia/Kolkata",          uom: "Metric",   region: "" },
+  "united states":    { tz: "America/Denver",        uom: "Imperial", region: "" },
+  "usa":              { tz: "America/Denver",        uom: "Imperial", region: "" },
+  "finland":          { tz: "Europe/Helsinki",       uom: "Metric",   region: "" },
+  "sweden":           { tz: "Europe/Stockholm",      uom: "Metric",   region: "" },
+  "norway":           { tz: "Europe/Oslo",           uom: "Metric",   region: "" },
+  "russia":           { tz: "Asia/Yekaterinburg",    uom: "Metric",   region: "" },
+};
+
 // ── SECTION: COMPANY ──────────────────────────────────────────────────────────
 function SectionCompany({ data, set }) {
+  const handleCountryChange = (v) => {
+    set("country", v);
+    const lookup = COUNTRY_DATA[v.toLowerCase().trim()];
+    if (lookup) {
+      if (!data.timezone) set("timezone", lookup.tz);
+      if (!data.uom) set("uom", `Metric (km, kPa, °C, tonnes)`);
+      if (!data.city && lookup.region) set("city", lookup.region);
+    }
+  };
+
+  // Auto-detect timezone from browser if not set
+  const autoDetectTz = () => {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz) set("timezone", tz);
+    } catch(e) {}
+  };
+
   return (
     <div>
       <SectionHeader icon="🏔️" title="Company & Site Information" tag="customer"
         subtitle="Operational context that seeds every downstream configuration — timezone, unit of measure, mine type." />
       <div className="card">
         <div className="grid2">
-          <Field label="Company / Customer Name" required><Inp value={data.company_name} onChange={v => set("company_name", v)} placeholder="e.g. Agnico Eagle Mines Ltd." /></Field>
-          <Field label="Mine / Site Name" required><Inp value={data.site_name} onChange={v => set("site_name", v)} placeholder="e.g. LaRonde Complex" /></Field>
-          <Field label="Country" required><Inp value={data.country} onChange={v => set("country", v)} placeholder="e.g. Canada" /></Field>
-          <Field label="City / Region"><Inp value={data.city} onChange={v => set("city", v)} placeholder="e.g. Abitibi, Quebec" /></Field>
-          <Field label="Timezone" required><Inp value={data.timezone} onChange={v => set("timezone", v)} placeholder="e.g. America/Toronto" /></Field>
+          <Field label="Company / Customer Name" required><Inp value={data.company_name} onChange={v => set("company_name", v)} placeholder="e.g. Fresnillo PLC" /></Field>
+          <Field label="Mine / Site Name" required><Inp value={data.site_name} onChange={v => set("site_name", v)} placeholder="e.g. Juanicipio" /></Field>
+          <Field label="Country" required>
+            <Inp value={data.country} onChange={handleCountryChange} placeholder="e.g. Mexico" list="country-list" />
+            <datalist id="country-list">
+              {Object.keys(COUNTRY_DATA).map(c => <option key={c} value={c.replace(/\b\w/g, l => l.toUpperCase())} />)}
+            </datalist>
+          </Field>
+          <Field label="City / Region"><Inp value={data.city} onChange={v => set("city", v)} placeholder="e.g. Zacatecas" /></Field>
+          <Field label={<span>Timezone <button onClick={autoDetectTz} style={{background:"none",border:"none",color:"var(--accent)",cursor:"pointer",fontSize:11,fontFamily:"inherit",padding:0,marginLeft:6}}>⟳ auto-detect</button></span>} required>
+            <Inp value={data.timezone} onChange={v => set("timezone", v)} placeholder="Auto-fills when Country is entered" list="tz-list" />
+            <datalist id="tz-list">
+              {["America/Toronto","America/New_York","America/Denver","America/Los_Angeles","America/Mexico_City","America/Lima","America/Santiago","America/Bogota","America/Sao_Paulo","America/Argentina/Buenos_Aires","Africa/Johannesburg","Africa/Lagos","Africa/Lusaka","Africa/Dar_es_Salaam","Africa/Kinshasa","Asia/Jakarta","Asia/Manila","Asia/Kolkata","Asia/Almaty","Asia/Ulaanbaatar","Australia/Perth","Australia/Sydney","Europe/Helsinki","Europe/Stockholm","Europe/London"].map(t => <option key={t} value={t} />)}
+            </datalist>
+          </Field>
           <Field label="Unit of Measure" required>
             <Sel value={data.uom} onChange={v => set("uom", v)} options={["Metric (km, kPa, °C, tonnes)","Imperial (miles, PSI, °F, short tons)"]} />
           </Field>
@@ -628,14 +722,13 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
   const applyCSV = () => {
     setCsvError("");
     const lines = csvText.trim().split("\n");
-    if (lines.length < 2) { setCsvError("CSV must have a header row and at least one data row."); return; }
-    const headers = lines[0].split(",").map(h => h.trim().toLowerCase().replace(/[\s-]+/g,"_"));
-    const required = ["make", "model"];
-    const missing = required.filter(r => !headers.includes(r));
-    if (missing.length) { setCsvError(`Missing required columns: ${missing.join(", ")}`); return; }
+    if (lines.length < 2) { setCsvError("Need at least a header row and one data row."); return; }
     handleCSVImport(csvText);
-    setMode("form");
-    setCsvText("");
+    // Check if anything was imported
+    setTimeout(() => {
+      setMode("form");
+      setCsvText("");
+    }, 100);
   };
 
   const handleFileUpload = async (e) => {
