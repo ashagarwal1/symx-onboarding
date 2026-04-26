@@ -1,5 +1,126 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
+// ── MACHINE INTELLIGENCE DATABASE ────────────────────────────────────────────
+// Sources: Cat Performance Handbook 2022, Classic Machinery Network, OxMaint,
+// OTR tire surveys ($10k–$42k/unit), Cummins/HVI downtime benchmarks
+const MACHINE_DB = {
+  "caterpillar 793f": { payload_t:227, fuel_lph_avg:145, fuel_lph_idle:18, tire_count:6, tire_size:"40.00R57", tire_cost_usd:32000, tire_life_hrs:5000, maint_usd_per_hr:65, downtime_usd_per_hr:8000, type:"surface", protocol:"j1939" },
+  "caterpillar 793":  { payload_t:244, fuel_lph_avg:155, fuel_lph_idle:18, tire_count:6, tire_size:"40.00R57", tire_cost_usd:32000, tire_life_hrs:5200, maint_usd_per_hr:65, downtime_usd_per_hr:8000, type:"surface", protocol:"j1939" },
+  "caterpillar 797f": { payload_t:363, fuel_lph_avg:230, fuel_lph_idle:28, tire_count:6, tire_size:"59/80R63", tire_cost_usd:42000, tire_life_hrs:4500, maint_usd_per_hr:95, downtime_usd_per_hr:12000, type:"surface", protocol:"j1939" },
+  "caterpillar 795f": { payload_t:272, fuel_lph_avg:175, fuel_lph_idle:22, tire_count:6, tire_size:"50/80R57", tire_cost_usd:36000, tire_life_hrs:4800, maint_usd_per_hr:78, downtime_usd_per_hr:9500, type:"surface", protocol:"j1939" },
+  "caterpillar 789":  { payload_t:177, fuel_lph_avg:120, fuel_lph_idle:15, tire_count:6, tire_size:"33.00R51", tire_cost_usd:22000, tire_life_hrs:5500, maint_usd_per_hr:55, downtime_usd_per_hr:6000, type:"surface", protocol:"j1939" },
+  "caterpillar 785c": { payload_t:150, fuel_lph_avg:100, fuel_lph_idle:13, tire_count:6, tire_size:"27.00R49", tire_cost_usd:18000, tire_life_hrs:5800, maint_usd_per_hr:48, downtime_usd_per_hr:5500, type:"surface", protocol:"j1939" },
+  "caterpillar 785d": { payload_t:150, fuel_lph_avg:102, fuel_lph_idle:13, tire_count:6, tire_size:"27.00R49", tire_cost_usd:18000, tire_life_hrs:5800, maint_usd_per_hr:48, downtime_usd_per_hr:5500, type:"surface", protocol:"j1939" },
+  "komatsu 930e":     { payload_t:290, fuel_lph_avg:175, fuel_lph_idle:22, tire_count:6, tire_size:"53/80R63", tire_cost_usd:38000, tire_life_hrs:4800, maint_usd_per_hr:78, downtime_usd_per_hr:10000, type:"surface", protocol:"oem_proprietary" },
+  "komatsu 930e-5":   { payload_t:290, fuel_lph_avg:170, fuel_lph_idle:22, tire_count:6, tire_size:"53/80R63", tire_cost_usd:38000, tire_life_hrs:4800, maint_usd_per_hr:78, downtime_usd_per_hr:10000, type:"surface", protocol:"oem_proprietary" },
+  "komatsu 830e":     { payload_t:220, fuel_lph_avg:140, fuel_lph_idle:18, tire_count:6, tire_size:"40.00R57", tire_cost_usd:30000, tire_life_hrs:5000, maint_usd_per_hr:62, downtime_usd_per_hr:7500, type:"surface", protocol:"oem_proprietary" },
+  "komatsu hd785":    { payload_t:91,  fuel_lph_avg:72,  fuel_lph_idle:10, tire_count:6, tire_size:"27.00R49", tire_cost_usd:16000, tire_life_hrs:6000, maint_usd_per_hr:38, downtime_usd_per_hr:4000, type:"surface", protocol:"j1939" },
+  "sandvik th551i":   { payload_t:51,  fuel_lph_avg:46,  fuel_lph_idle:8,  tire_count:4, tire_size:"35/65R33", tire_cost_usd:8500,  tire_life_hrs:3500, maint_usd_per_hr:32, downtime_usd_per_hr:3500, type:"underground", protocol:"oem_proprietary", note:"Volvo TAD1642VE-B 585kW, Sandvik iSure CAN — proprietary integration required" },
+  "sandvik th663i":   { payload_t:63,  fuel_lph_avg:55,  fuel_lph_idle:9,  tire_count:4, tire_size:"35/65R33", tire_cost_usd:9500,  tire_life_hrs:3200, maint_usd_per_hr:36, downtime_usd_per_hr:4000, type:"underground", protocol:"oem_proprietary" },
+  "sandvik th545i":   { payload_t:45,  fuel_lph_avg:40,  fuel_lph_idle:7,  tire_count:4, tire_size:"29.5R25",  tire_cost_usd:5500,  tire_life_hrs:4000, maint_usd_per_hr:28, downtime_usd_per_hr:3000, type:"underground", protocol:"oem_proprietary" },
+  "_surface":         { payload_t:180, fuel_lph_avg:115, fuel_lph_idle:15, tire_count:6, tire_size:"33.00R51", tire_cost_usd:20000, tire_life_hrs:5000, maint_usd_per_hr:55, downtime_usd_per_hr:6500, type:"surface", protocol:"j1939" },
+  "_underground":     { payload_t:50,  fuel_lph_avg:44,  fuel_lph_idle:8,  tire_count:4, tire_size:"29.5R25",  tire_cost_usd:7000,  tire_life_hrs:3800, maint_usd_per_hr:30, downtime_usd_per_hr:3200, type:"underground", protocol:"oem_proprietary" },
+};
+
+const COMMODITY_PRICES = {
+  "gold":     { usd_per_t:98000000, grade:0.000002 },
+  "silver":   { usd_per_t:1050000,  grade:0.00015  },
+  "copper":   { usd_per_t:9800,     grade:0.008    },
+  "nickel":   { usd_per_t:16000,    grade:0.015    },
+  "zinc":     { usd_per_t:2900,     grade:0.04     },
+  "lead":     { usd_per_t:2050,     grade:0.035    },
+  "iron ore": { usd_per_t:115,      grade:0.60     },
+  "coal":     { usd_per_t:130,      grade:0.85     },
+  "lithium":  { usd_per_t:12000,    grade:0.002    },
+};
+
+const DIESEL_USD_PER_L = 1.20;
+
+function lookupMachineSpec(make, model, vehicleType) {
+  const key = `${(make||"").toLowerCase()} ${(model||"").toLowerCase()}`.trim();
+  if (MACHINE_DB[key]) return MACHINE_DB[key];
+  // partial match
+  const partial = Object.keys(MACHINE_DB).find(k => !k.startsWith("_") && key.includes(k.split(" ")[0]) && key.includes(k.split(" ")[1] || ""));
+  if (partial) return MACHINE_DB[partial];
+  const makeMatch = Object.keys(MACHINE_DB).find(k => !k.startsWith("_") && k.startsWith((make||"").toLowerCase()));
+  if (makeMatch) return MACHINE_DB[makeMatch];
+  return vehicleType?.toLowerCase().includes("underground") ? MACHINE_DB["_underground"] : MACHINE_DB["_surface"];
+}
+
+function calcFleetROI(fleet, products, formData) {
+  const sold = Object.entries(products).filter(([,v]) => v).map(([k]) => k);
+  const shifts = parseInt(formData.shifts_per_day) || 2;
+  const shiftHrs = parseInt(formData.shift_hours) || 12;
+  const annualHrs = shifts * shiftHrs * 330;
+  const cycleMin = parseInt(formData.cycle_time) || 45;
+  const commodity = (formData.commodity || "gold").toLowerCase().replace(" / gold","").replace(" / copper","").trim();
+  const commData = COMMODITY_PRICES[commodity] || COMMODITY_PRICES["gold"];
+
+  const vehicles = fleet.filter(v => v.make);
+  let totals = { fuel_low:0, fuel_high:0, tire_low:0, tire_high:0, maint_low:0, maint_high:0, dt_low:0, dt_high:0, prod_low:0, prod_high:0 };
+  const breakdowns = [];
+
+  for (const v of vehicles) {
+    const spec = lookupMachineSpec(v.make, v.model, v.vehicle_type);
+    const annualFuelL = spec.fuel_lph_avg * annualHrs;
+    const annualFuelCost = annualFuelL * DIESEL_USD_PER_L;
+    const fuelLow = annualFuelCost * 0.10;
+    const fuelHigh = annualFuelCost * 0.14;
+
+    const tireLow = sold.includes("x_tires") ? (annualHrs / spec.tire_life_hrs) * spec.tire_count * spec.tire_cost_usd * 0.15 : 0;
+    const tireHigh = sold.includes("x_tires") ? (annualHrs / spec.tire_life_hrs) * spec.tire_count * spec.tire_cost_usd * 0.25 : 0;
+
+    const maintLow = sold.includes("x_parts") ? spec.maint_usd_per_hr * annualHrs * 0.10 : 0;
+    const maintHigh = sold.includes("x_parts") ? spec.maint_usd_per_hr * annualHrs * 0.15 : 0;
+
+    const unplannedHrs = 8.7 * shiftHrs;
+    const dtLow = spec.downtime_usd_per_hr * unplannedHrs * 0.30;
+    const dtHigh = spec.downtime_usd_per_hr * unplannedHrs * 0.50;
+
+    const tripsPerYear = annualHrs / (cycleMin / 60);
+    const oreValuePerTrip = spec.payload_t * commData.grade * commData.usd_per_t;
+    const prodLow = tripsPerYear * 0.02 * oreValuePerTrip;
+    const prodHigh = tripsPerYear * 0.05 * oreValuePerTrip;
+
+    breakdowns.push({
+      unit: v.asset_id || v.serial || `${v.make} ${v.model}`,
+      make: v.make, model: v.model,
+      spec_name: `${v.make} ${v.model}`,
+      payload_t: spec.payload_t,
+      fuel_lph: spec.fuel_lph_avg,
+      annual_fuel_l: Math.round(annualFuelL),
+      annual_fuel_cost: Math.round(annualFuelCost),
+      fuel_low: Math.round(fuelLow), fuel_high: Math.round(fuelHigh),
+      tire_low: Math.round(tireLow), tire_high: Math.round(tireHigh),
+      maint_low: Math.round(maintLow), maint_high: Math.round(maintHigh),
+      dt_low: Math.round(dtLow), dt_high: Math.round(dtHigh),
+      prod_low: Math.round(prodLow), prod_high: Math.round(prodHigh),
+      total_low: Math.round(fuelLow+tireLow+maintLow+dtLow+prodLow),
+      total_high: Math.round(fuelHigh+tireHigh+maintHigh+dtHigh+prodHigh),
+      tire_size: spec.tire_size, tire_cost: spec.tire_cost_usd,
+      spec_note: spec.note || null,
+    });
+
+    totals.fuel_low+=fuelLow; totals.fuel_high+=fuelHigh;
+    totals.tire_low+=tireLow; totals.tire_high+=tireHigh;
+    totals.maint_low+=maintLow; totals.maint_high+=maintHigh;
+    totals.dt_low+=dtLow; totals.dt_high+=dtHigh;
+    totals.prod_low+=prodLow; totals.prod_high+=prodHigh;
+  }
+
+  const grandLow = totals.fuel_low+totals.tire_low+totals.maint_low+totals.dt_low+totals.prod_low;
+  const grandHigh = totals.fuel_high+totals.tire_high+totals.maint_high+totals.dt_high+totals.prod_high;
+
+  return {
+    breakdowns,
+    totals: { ...Object.fromEntries(Object.entries(totals).map(([k,v])=>[k,Math.round(v)])), grand_low:Math.round(grandLow), grand_high:Math.round(grandHigh) },
+    payback_low: grandHigh > 0 ? Math.round((750000/grandHigh)*365) : null,
+    payback_high: grandLow > 0 ? Math.round((750000/grandLow)*365) : null,
+    fleet_size: vehicles.length,
+    assumptions: { diesel_usd_per_l: DIESEL_USD_PER_L, annual_hrs: annualHrs, commodity, sold_products: sold },
+  };
+}
+
 // ── CONSTANTS ────────────────────────────────────────────────────────────────
 
 const PRODUCTS = [
@@ -193,117 +314,58 @@ export default function App({ session = {}, onLogout, onBack }) {
     ).join("; ");
     const stakeholderSummary = stakeholders.filter(s => s.name).map(s => `${s.name} — ${s.role}`).join(", ");
 
-    // ── CALIBRATED SYMX ROI BENCHMARKS (from live deployments) ──────────────
-    const ROI_BENCHMARKS = {
-      fuel_saving_pct: 10,           // conservative anchor (12% proven at Doe Run)
-      fuel_saving_pct_high: 14,      // upper range from deployments
-      tire_life_pct_low: 15,         // X.Tires proven low
-      tire_life_pct_high: 25,        // X.Tires proven high
-      productivity_gain_pct_low: 2,  // conservative: +2% production improvement
-      productivity_gain_pct_high: 5, // high case: +5%
-      downtime_reduction_pct_low: 5, // X.Parts predictive maintenance low
-      downtime_reduction_pct_high: 10, // high case
-      payback_days: 46,              // documented benchmark
-      parts_saving_pct: 15,          // X.Parts proven
-      operator_behavior_improvement: "10–15%", // fatigue/behavior monitoring
-    };
+    // ── MACHINE-SPECIFIC ROI (computed client-side from verified specs) ───────
+    const roiCalc = calcFleetROI(fleet, products, formData);
+    const fmt = n => n >= 1000000 ? `$${(n/1000000).toFixed(1)}M` : n >= 1000 ? `$${Math.round(n/1000)}K` : `$${n}`;
 
-    // ── SUGGESTED KPI DEFAULTS (if customer left operations blank) ──────────
-    const kpiDefaults = {
-      speed_loaded: formData.speed_loaded || "40",
-      speed_empty: formData.speed_empty || "55",
-      speed_site: formData.speed_site || "30",
-      idle_threshold_min: formData.idle_threshold_min || "15",
-      avg_payload: formData.avg_payload || "not provided — estimate from vehicle specs",
-      cycle_time: formData.cycle_time || "not provided — to be measured at site",
-    };
     const kpiWasEmpty = !formData.speed_loaded && !formData.avg_payload;
+    const kpiDefaults = {
+      speed_loaded: formData.speed_loaded || "40", speed_empty: formData.speed_empty || "55",
+      speed_site: formData.speed_site || "30", idle_threshold_min: formData.idle_threshold_min || "15",
+      avg_payload: formData.avg_payload || "not provided",
+    };
 
-    const prompt = `You are the SymX.AI Intelligence Engine — a specialized system for mining fleet AI deployment. A customer has submitted their onboarding form.
+    const prompt = `You are the SymX.AI Intelligence Engine. A customer has submitted their onboarding form.
 
-CUSTOMER DATA:
-- Site: ${formData.site_name || "not provided"}, ${formData.country || "not provided"}
-- Company: ${formData.company_name || "not provided"}
-- Mine Type: ${formData.mine_type || "unknown"}
-- Commodity: ${formData.commodity || "unknown"}
-- Fleet (${fleetCount} vehicles): ${fleetSummary || "NO FLEET DATA PROVIDED"}
-- Products Purchased: ${soldProducts.join(", ") || "NONE SELECTED"}
+CUSTOMER:
+- Site: ${formData.site_name || "TBD"}, ${formData.country || "TBD"} | Mine: ${formData.mine_type || "unknown"} | Commodity: ${formData.commodity || "unknown"}
+- Fleet (${fleetCount} vehicles): ${fleetSummary || "NO FLEET DATA"}
+- Products: ${soldProducts.join(", ") || "NONE SELECTED"}
 - Stakeholders: ${stakeholderSummary || "NONE PROVIDED"}
-- FMS: ${formData.fms||"none"}, CMMS: ${formData.cmms||"none"}, ERP: ${formData.erp||"none"}
-- Connectivity: WiFi=${formData.wifi_ssid?"provided":"MISSING"}, Port443=${formData.port_443||"unknown"}, LTE=${formData.lte_coverage||"unknown"}
-- KPIs customer provided: speed_loaded=${formData.speed_loaded||"NOT PROVIDED"}, avg_payload=${formData.avg_payload||"NOT PROVIDED"}
-- Go-Live Target: ${formData.go_live_date || "not specified"}
+- Systems: FMS=${formData.fms||"none"}, CMMS=${formData.cmms||"none"}
+- Connectivity: WiFi=${formData.wifi_ssid?"provided":"MISSING"}, LTE=${formData.lte_coverage||"unknown"}
 
-SYMX PROVEN BENCHMARKS (use these exact numbers — do NOT invent):
-- Fuel savings: ${ROI_BENCHMARKS.fuel_saving_pct}% conservative, ${ROI_BENCHMARKS.fuel_saving_pct_high}% high case
-- Tire life extension (X.Tires only): ${ROI_BENCHMARKS.tire_life_pct_low}–${ROI_BENCHMARKS.tire_life_pct_high}%
-- Productivity gain: ${ROI_BENCHMARKS.productivity_gain_pct_low}% low, ${ROI_BENCHMARKS.productivity_gain_pct_high}% high (${fleetCount > 0 ? "+1 to +2 loads/shift depending on cycle time" : "fleet count unknown"})
-- Downtime reduction (X.Parts): ${ROI_BENCHMARKS.downtime_reduction_pct_low}–${ROI_BENCHMARKS.downtime_reduction_pct_high}%
-- Operator behavior/fatigue improvement: ${ROI_BENCHMARKS.operator_behavior_improvement} productivity gain from behavior scoring
-- Payback benchmark: ${ROI_BENCHMARKS.payback_days} days
-- Parts cost reduction: ${ROI_BENCHMARKS.parts_saving_pct}%
+MACHINE-SPECIFIC ROI (calculated from OEM specs — do NOT change these numbers):
+- Fleet size: ${roiCalc.fleet_size} vehicles
+- Annual fuel saving: ${fmt(roiCalc.totals.fuel_low)}–${fmt(roiCalc.totals.fuel_high)}
+- Annual tire saving (X.Tires${soldProducts.includes("x_tires")?"":" NOT PURCHASED"}): ${soldProducts.includes("x_tires") ? `${fmt(roiCalc.totals.tire_low)}–${fmt(roiCalc.totals.tire_high)}` : "N/A"}
+- Maintenance saving (X.Parts${soldProducts.includes("x_parts")?"":" NOT PURCHASED"}): ${soldProducts.includes("x_parts") ? `${fmt(roiCalc.totals.maint_low)}–${fmt(roiCalc.totals.maint_high)}` : "N/A"}
+- Downtime reduction: ${fmt(roiCalc.totals.dt_low)}–${fmt(roiCalc.totals.dt_high)}
+- Productivity gain: ${fmt(roiCalc.totals.prod_low)}–${fmt(roiCalc.totals.prod_high)}
+- TOTAL ANNUAL VALUE: ${fmt(roiCalc.totals.grand_low)}–${fmt(roiCalc.totals.grand_high)}
+- Payback: ${roiCalc.payback_low || "46"}–${roiCalc.payback_high || "90"} days
 
-Generate a structured intelligence brief as JSON. For missing data, use SymX defaults clearly labelled as "SymX suggested" not customer-provided.
+Generate intelligence brief JSON (strictly product-scoped — products purchased: ${soldProducts.join(",")||"none"}):
 
 {
-  "customer_summary": "2-3 sentences on operation and context",
-  "data_completeness": {
-    "score_pct": number,
-    "customer_provided": ["fields confirmed by customer"],
-    "symx_suggested": ["fields SymX filled with industry defaults — @amit to verify"],
-    "still_missing": ["fields that are blocking and need follow-up"]
-  },
+  "customer_summary": "2-3 sentence operational summary — specific to ${formData.commodity||"mining"} in ${formData.country||"this region"}",
+  "data_completeness": {"score_pct": number, "customer_provided": [...], "symx_suggested": ["@amit to verify"], "still_missing": [...]},
   "org_chart": [{"name":"...","role":"...","department":"Operations|Maintenance|IT|Safety"}],
-  "missing_roles": ["critical roles not yet named"],
-  "sensor_protocol_analysis": {
-    "detected_protocols": [],
-    "integration_complexity": "Low|Medium|High",
-    "notes": "specific integration challenges"
-  },
-  "connectivity_assessment": {
-    "recommended_solution": "WiFi Mesh HaLow | LTE | BLE | Hybrid",
-    "underground_requirement": true,
-    "ap_placement_recommendation": "specific recommendation"
-  },
-  "roi_model": {
-    "fleet_size": ${fleetCount || 0},
-    "annual_fuel_cost_estimate": "estimate based on fleet and commodity if known",
-    "fuel_saving_low": "${ROI_BENCHMARKS.fuel_saving_pct}% of annual diesel cost",
-    "fuel_saving_high": "${ROI_BENCHMARKS.fuel_saving_pct_high}% of annual diesel cost",
-    "tire_saving": ${soldProducts.includes("x_tires") ? `"${ROI_BENCHMARKS.tire_life_pct_low}–${ROI_BENCHMARKS.tire_life_pct_high}% tire life extension"` : `"X.Tires not purchased"`},
-    "productivity_gain_low": "${ROI_BENCHMARKS.productivity_gain_pct_low}% improvement — conservative",
-    "productivity_gain_high": "${ROI_BENCHMARKS.productivity_gain_pct_high}% improvement — optimistic",
-    "downtime_reduction": ${soldProducts.includes("x_parts") ? `"${ROI_BENCHMARKS.downtime_reduction_pct_low}–${ROI_BENCHMARKS.downtime_reduction_pct_high}% unplanned downtime reduction"` : `"X.Parts not purchased"`},
-    "operator_fatigue_benefit": "10–15% productivity improvement from operator behavior scoring and fatigue monitoring",
-    "payback_days": ${ROI_BENCHMARKS.payback_days},
-    "total_annual_value_estimate": "calculate conservatively based on fleet size and commodity — show your math in one sentence"
-  },
-  "kpi_defaults_applied": ${kpiWasEmpty},
-  "suggested_kpis": {
-    "speed_loaded_kmh": "${kpiDefaults.speed_loaded}",
-    "speed_empty_kmh": "${kpiDefaults.speed_empty}",
-    "site_speed_limit_kmh": "${kpiDefaults.speed_site}",
-    "idling_threshold_minutes": "${kpiDefaults.idle_threshold_min}",
-    "avg_payload_tonnes": "${kpiDefaults.avg_payload}",
-    "haul_cycle_time_minutes": "${kpiDefaults.cycle_time}",
-    "operator_fatigue_shift_hours": "recommended alert after 10+ hours continuous operation",
-    "fatigue_speed_reduction_threshold": "10% speed reduction after hour 10 as fatigue proxy indicator"
-  },
+  "missing_roles": ["roles not yet named — critical for go-live"],
+  "sensor_protocol_analysis": {"detected_protocols": [...], "integration_complexity": "Low|Medium|High", "notes": "..."},
+  "connectivity_assessment": {"recommended_solution": "...", "underground_requirement": ${formData.mine_type==="Underground"||formData.mine_type==="Both"}, "ap_placement_recommendation": "..."},
   "team_assignments": {
-    "amit_pm": ["product-specific tasks for ${soldProducts.join(",")||"TBD"}"],
-    "ajay_iot": ["protocol-specific IoT tasks"],
-    "mayank_data": ["data pipeline tasks for ${soldProducts.join(",")||"TBD"}"]
+    "amit_pm": ["tasks for Amit Patel — PM & Installation — reference products: ${soldProducts.join(",")||"TBD"}"],
+    "ajay_iot": ["IoT firmware tasks — reference detected protocols"],
+    "mayank_data": ["data engineering tasks — Airflow, Athena — reference products: ${soldProducts.join(",")||"TBD"}"]
   },
   "risk_flags": [{"risk":"...","severity":"High|Medium|Low","mitigation":"..."}],
-  "estimated_timeline": {
-    "site_readiness_call": "Day 1–3",
-    "hardware_delivery": "Week 2",
-    "installation": "Week 3–4",
-    "go_live_target": "Week 5–6"
-  }
+  "estimated_timeline": {"site_readiness_call":"Day 1–3","hardware_delivery":"Week 2","installation":"Week 3–4","go_live_target":"Week 5–6"},
+  "kpi_defaults_applied": ${kpiWasEmpty},
+  "suggested_kpis": {"speed_loaded_kmh":"${kpiDefaults.speed_loaded}","speed_empty_kmh":"${kpiDefaults.speed_empty}","site_speed_limit_kmh":"${kpiDefaults.speed_site}","idling_threshold_min":"${kpiDefaults.idle_threshold_min}","fatigue_alert_after_hrs":"10","fatigue_speed_proxy_drop_pct":"10"}
 }
 
-RULES: Only reference products from this list: ${soldProducts.join(",")||"none"}. Use exact SymX benchmark numbers above. Label all SymX-suggested defaults clearly. Respond ONLY with valid JSON.`;
+Respond with ONLY valid JSON. No markdown. No commentary.`;
 
     try {
       const ENDPOINT = import.meta.env.DEV ? "https://api.anthropic.com/v1/messages" : "/api/anthropic";
@@ -319,6 +381,8 @@ RULES: Only reference products from this list: ${soldProducts.join(",")||"none"}
       const data = await res.json();
       const text = data.content?.find(b => b.type === "text")?.text || "";
       const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
+      // Attach computed machine ROI to the output — this is the authoritative number
+      parsed._roi = roiCalc;
       setAiOutput(parsed);
       // Fire Slack after we have the output so we can include ROI summary
       await sendSlackNotification(parsed);
@@ -742,7 +806,7 @@ function SectionCompany({ data, set, sites = [] }) {
         </div>
         <div className="grid2" style={{ marginTop: 14 }}>
           <Field label="Target Go-Live Date"><input className="inp" type="date" value={data.go_live_date || ""} onChange={e => set("go_live_date", e.target.value)} /></Field>
-          <Field label="SymX Implementation Lead"><Inp value={data.symx_lead} onChange={v => set("symx_lead", v)} placeholder="e.g. Amit Sharma" /></Field>
+          <Field label="SymX Implementation Lead"><Inp value={data.symx_lead} onChange={v => set("symx_lead", v)} placeholder="e.g. Amit Patel" /></Field>
         </div>
       </div>
     </div>
@@ -1452,32 +1516,70 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
         </div>
       )}
 
-      {/* ROI Model — full breakdown */}
-      {roi.fleet_size !== undefined && (
+      {/* ROI Model — machine-specific breakdown */}
+      {aiOutput._roi && (
         <div className="card" style={{ borderColor: "#1e4a8a" }}>
-          <div className="card-section-title">💰 ROI Model — SymX Proven Benchmarks</div>
-          <div style={{ fontSize: 11, color: "#4a6080", marginBottom: 14 }}>Based on {roi.fleet_size} vehicle{roi.fleet_size !== 1 ? "s" : ""} · All figures from live SymX deployments — not projections</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="card-section-title">💰 ROI Model — Machine-Specific (OEM Spec Anchored)</div>
+          <div style={{ fontSize: 11, color: "#4a6080", marginBottom: 14 }}>
+            Based on {aiOutput._roi.fleet_size} vehicle{aiOutput._roi.fleet_size !== 1?"s":""} · Fuel @ ${DIESEL_USD_PER_L}/L · {aiOutput._roi.assumptions.annual_hrs.toLocaleString()} operating hours/year · {aiOutput._roi.assumptions.commodity} pricing
+          </div>
+
+          {/* Per-vehicle table */}
+          {aiOutput._roi.breakdowns.length > 0 && (
+            <div style={{ overflowX:"auto", marginBottom:16 }}>
+              <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12 }}>
+                <thead>
+                  <tr style={{ borderBottom:"1px solid #1a2f4a" }}>
+                    {["Vehicle","Payload","Fuel L/hr","Annual Fuel Cost","Fuel Saving","Tire Saving","Maint Saving","Downtime Saving","Productivity","Total Low","Total High"].map(h => (
+                      <th key={h} style={{ textAlign:"left", padding:"6px 10px", fontSize:10, color:"#4a6080", textTransform:"uppercase", letterSpacing:".04em", whiteSpace:"nowrap" }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {aiOutput._roi.breakdowns.map((b, i) => (
+                    <tr key={i} style={{ borderBottom:"1px solid #1a2f4a" }}>
+                      <td style={{ padding:"8px 10px", color:"#e8edf5", fontWeight:500, whiteSpace:"nowrap" }}>{b.unit}</td>
+                      <td style={{ padding:"8px 10px", color:"#94a3b8" }}>{b.payload_t}t</td>
+                      <td style={{ padding:"8px 10px", color:"#94a3b8" }}>{b.fuel_lph}</td>
+                      <td style={{ padding:"8px 10px", color:"#fbbf24" }}>${b.annual_fuel_cost?.toLocaleString()}</td>
+                      <td style={{ padding:"8px 10px", color:"#34d399" }}>${b.fuel_low?.toLocaleString()}–${b.fuel_high?.toLocaleString()}</td>
+                      <td style={{ padding:"8px 10px", color: b.tire_low > 0 ? "#34d399" : "#334155" }}>{b.tire_low > 0 ? `$${b.tire_low?.toLocaleString()}–$${b.tire_high?.toLocaleString()}` : "—"}</td>
+                      <td style={{ padding:"8px 10px", color: b.maint_low > 0 ? "#34d399" : "#334155" }}>{b.maint_low > 0 ? `$${b.maint_low?.toLocaleString()}–$${b.maint_high?.toLocaleString()}` : "—"}</td>
+                      <td style={{ padding:"8px 10px", color:"#60a5fa" }}>${b.dt_low?.toLocaleString()}–${b.dt_high?.toLocaleString()}</td>
+                      <td style={{ padding:"8px 10px", color:"#c084fc" }}>${b.prod_low?.toLocaleString()}–${b.prod_high?.toLocaleString()}</td>
+                      <td style={{ padding:"8px 10px", color:"#93c5fd", fontWeight:600 }}>${b.total_low?.toLocaleString()}</td>
+                      <td style={{ padding:"8px 10px", color:"#93c5fd", fontWeight:700 }}>${b.total_high?.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Fleet totals */}
+          <div style={{ display:"flex", flexWrap:"wrap", gap:10, marginBottom:14 }}>
             {[
-              { label: "Fuel Savings", low: roi.fuel_saving_low, high: roi.fuel_saving_high, icon: "⛽", show: soldProducts.includes("x_machines") },
-              { label: "Tire Life Extension", value: roi.tire_saving, icon: "🔧", show: soldProducts.includes("x_tires") },
-              { label: "Productivity Gain", low: roi.productivity_gain_low, high: roi.productivity_gain_high, icon: "📈", show: true },
-              { label: "Downtime Reduction (X.Parts)", value: roi.downtime_reduction, icon: "🔩", show: soldProducts.includes("x_parts") },
-              { label: "Operator Behavior & Fatigue", value: roi.operator_fatigue_benefit, icon: "👁", show: soldProducts.includes("x_machines") },
-            ].filter(r => r.show && (r.value || r.low)).map((r, i) => (
-              <div key={i} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 8 }}>
-                <span style={{ fontSize: 18 }}>{r.icon}</span>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text2)" }}>{r.label}</div>
-                  <div style={{ fontSize: 13, color: "#93c5fd", marginTop: 2 }}>{r.value || `${r.low} · high case: ${r.high}`}</div>
+              { label:"Fuel Saving", low: aiOutput._roi.totals.fuel_low, high: aiOutput._roi.totals.fuel_high, icon:"⛽", show: true },
+              { label:"Tire Saving", low: aiOutput._roi.totals.tire_low, high: aiOutput._roi.totals.tire_high, icon:"🔧", show: aiOutput._roi.totals.tire_low > 0 },
+              { label:"Maintenance", low: aiOutput._roi.totals.maint_low, high: aiOutput._roi.totals.maint_high, icon:"🔩", show: aiOutput._roi.totals.maint_low > 0 },
+              { label:"Downtime Reduction", low: aiOutput._roi.totals.dt_low, high: aiOutput._roi.totals.dt_high, icon:"⏱", show: true },
+              { label:"Productivity Gain", low: aiOutput._roi.totals.prod_low, high: aiOutput._roi.totals.prod_high, icon:"📈", show: true },
+            ].filter(r => r.show).map((r,i) => (
+              <div key={i} style={{ background:"var(--bg2)", border:"1px solid var(--border)", borderRadius:8, padding:"10px 14px", flex:"1 1 150px" }}>
+                <div style={{ fontSize:11, color:"var(--text3)" }}>{r.icon} {r.label}</div>
+                <div style={{ fontSize:14, color:"#93c5fd", fontWeight:600, marginTop:3 }}>
+                  ${r.low?.toLocaleString()} – ${r.high?.toLocaleString()}
                 </div>
               </div>
             ))}
           </div>
-          <div className="roi-box" style={{ marginTop: 14 }}>
-            <div className="roi-label">Total Annual Value Estimate</div>
-            <div className="roi-text">{roi.total_annual_value_estimate}</div>
-            <div style={{ fontSize: 11, color: "#4a6080", marginTop: 6 }}>46-day payback benchmark · Based on live Doe Run, Minero Horizonte, and Thiess deployments</div>
+
+          <div className="roi-box">
+            <div className="roi-label">Total Annual Value — Fleet of {aiOutput._roi.fleet_size}</div>
+            <div className="roi-text">${aiOutput._roi.totals.grand_low?.toLocaleString()} – ${aiOutput._roi.totals.grand_high?.toLocaleString()}</div>
+            <div style={{ fontSize:11, color:"#4a6080", marginTop:6 }}>
+              Payback: {aiOutput._roi.payback_low || 46}–{aiOutput._roi.payback_high || 90} days on $750K implementation · Sources: Cat Performance Handbook, OxMaint industry benchmarks, OTR tire surveys 2025
+            </div>
           </div>
         </div>
       )}

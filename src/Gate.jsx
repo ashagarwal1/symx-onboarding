@@ -4,7 +4,7 @@ import InternalDashboard from "./InternalDashboard";
 
 const SYMX_TEAM = {
   "ash@symx.ai":    { name: "Ash Agarwal",    role: "CEO",                      access: "admin" },
-  "amit@symx.ai":   { name: "Amit Sharma",     role: "PM & Implementation Lead", access: "internal" },
+  "amit@symx.ai":   { name: "Amit Patel",     role: "PM & Implementation Lead", access: "internal" },
   "ajay@symx.ai":   { name: "Ajaypal Sandhu",  role: "IoT & Firmware Lead",      access: "internal" },
   "mayank@symx.ai": { name: "Mayank Mahajan",  role: "Data Engineering Lead",    access: "internal" },
   "saikat@symx.ai": { name: "Saikat",          role: "Engineering",              access: "internal" },
