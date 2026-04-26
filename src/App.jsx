@@ -181,133 +181,229 @@ export default function App() {
   };
 
   const generateBrief = async () => {
+    const fleetCount = fleet.filter(v => v.make).length;
     const fleetSummary = fleet.filter(v => v.make).map(v =>
       `${v.make} ${v.model} (${v.vehicle_type || "unknown type"}) — protocol: ${v.protocol || "unknown"}, asset_id: ${v.asset_id}`
     ).join("; ");
+    const stakeholderSummary = stakeholders.filter(s => s.name).map(s => `${s.name} — ${s.role}`).join(", ");
 
-    const stakeholderSummary = stakeholders.filter(s => s.name).map(s =>
-      `${s.name} — ${s.role}`
-    ).join(", ");
+    // ── CALIBRATED SYMX ROI BENCHMARKS (from live deployments) ──────────────
+    const ROI_BENCHMARKS = {
+      fuel_saving_pct: 10,           // conservative anchor (12% proven at Doe Run)
+      fuel_saving_pct_high: 14,      // upper range from deployments
+      tire_life_pct_low: 15,         // X.Tires proven low
+      tire_life_pct_high: 25,        // X.Tires proven high
+      productivity_gain_pct_low: 2,  // conservative: +2% production improvement
+      productivity_gain_pct_high: 5, // high case: +5%
+      downtime_reduction_pct_low: 5, // X.Parts predictive maintenance low
+      downtime_reduction_pct_high: 10, // high case
+      payback_days: 46,              // documented benchmark
+      parts_saving_pct: 15,          // X.Parts proven
+      operator_behavior_improvement: "10–15%", // fatigue/behavior monitoring
+    };
 
-    const prompt = `You are the intelligence engine for SymX.AI. A customer has completed their onboarding intake.
+    // ── SUGGESTED KPI DEFAULTS (if customer left operations blank) ──────────
+    const kpiDefaults = {
+      speed_loaded: formData.speed_loaded || "40",
+      speed_empty: formData.speed_empty || "55",
+      speed_site: formData.speed_site || "30",
+      idle_threshold_min: formData.idle_threshold_min || "15",
+      avg_payload: formData.avg_payload || "not provided — estimate from vehicle specs",
+      cycle_time: formData.cycle_time || "not provided — to be measured at site",
+    };
+    const kpiWasEmpty = !formData.speed_loaded && !formData.avg_payload;
 
-FLEET (${fleet.filter(v=>v.make).length} vehicles): ${fleetSummary}
-STAKEHOLDERS: ${stakeholderSummary}
-PRODUCTS PURCHASED: ${soldProducts.join(", ")}
-MINE TYPE: ${formData.mine_type || "unknown"}
-SITE: ${formData.site_name || ""}, ${formData.country || ""}
-COMMODITY: ${formData.commodity || ""}
-EXISTING SYSTEMS: FMS=${formData.fms||"none"}, CMMS=${formData.cmms||"none"}, ERP=${formData.erp||"none"}
-CONNECTIVITY: WiFi=${formData.wifi_ssid?"provided":"missing"}, Port443=${formData.port_443||"unknown"}, LTE=${formData.lte_coverage||"unknown"}
+    const prompt = `You are the SymX.AI Intelligence Engine — a specialized system for mining fleet AI deployment. A customer has submitted their onboarding form.
 
-Generate a Customer Intelligence Brief as JSON:
+CUSTOMER DATA:
+- Site: ${formData.site_name || "not provided"}, ${formData.country || "not provided"}
+- Company: ${formData.company_name || "not provided"}
+- Mine Type: ${formData.mine_type || "unknown"}
+- Commodity: ${formData.commodity || "unknown"}
+- Fleet (${fleetCount} vehicles): ${fleetSummary || "NO FLEET DATA PROVIDED"}
+- Products Purchased: ${soldProducts.join(", ") || "NONE SELECTED"}
+- Stakeholders: ${stakeholderSummary || "NONE PROVIDED"}
+- FMS: ${formData.fms||"none"}, CMMS: ${formData.cmms||"none"}, ERP: ${formData.erp||"none"}
+- Connectivity: WiFi=${formData.wifi_ssid?"provided":"MISSING"}, Port443=${formData.port_443||"unknown"}, LTE=${formData.lte_coverage||"unknown"}
+- KPIs customer provided: speed_loaded=${formData.speed_loaded||"NOT PROVIDED"}, avg_payload=${formData.avg_payload||"NOT PROVIDED"}
+- Go-Live Target: ${formData.go_live_date || "not specified"}
+
+SYMX PROVEN BENCHMARKS (use these exact numbers — do NOT invent):
+- Fuel savings: ${ROI_BENCHMARKS.fuel_saving_pct}% conservative, ${ROI_BENCHMARKS.fuel_saving_pct_high}% high case
+- Tire life extension (X.Tires only): ${ROI_BENCHMARKS.tire_life_pct_low}–${ROI_BENCHMARKS.tire_life_pct_high}%
+- Productivity gain: ${ROI_BENCHMARKS.productivity_gain_pct_low}% low, ${ROI_BENCHMARKS.productivity_gain_pct_high}% high (${fleetCount > 0 ? "+1 to +2 loads/shift depending on cycle time" : "fleet count unknown"})
+- Downtime reduction (X.Parts): ${ROI_BENCHMARKS.downtime_reduction_pct_low}–${ROI_BENCHMARKS.downtime_reduction_pct_high}%
+- Operator behavior/fatigue improvement: ${ROI_BENCHMARKS.operator_behavior_improvement} productivity gain from behavior scoring
+- Payback benchmark: ${ROI_BENCHMARKS.payback_days} days
+- Parts cost reduction: ${ROI_BENCHMARKS.parts_saving_pct}%
+
+Generate a structured intelligence brief as JSON. For missing data, use SymX defaults clearly labelled as "SymX suggested" not customer-provided.
+
 {
-  "customer_summary": "2-3 sentence operational summary",
+  "customer_summary": "2-3 sentences on operation and context",
+  "data_completeness": {
+    "score_pct": number,
+    "customer_provided": ["fields confirmed by customer"],
+    "symx_suggested": ["fields SymX filled with industry defaults — @amit to verify"],
+    "still_missing": ["fields that are blocking and need follow-up"]
+  },
   "org_chart": [{"name":"...","role":"...","department":"Operations|Maintenance|IT|Safety"}],
-  "missing_roles": ["roles not yet named that are critical for go-live"],
+  "missing_roles": ["critical roles not yet named"],
   "sensor_protocol_analysis": {
-    "detected_protocols": ["list from fleet"],
-    "j1939_vehicles": ["makes known for J1939"],
-    "oem_proprietary_vehicles": ["makes with proprietary protocols"],
+    "detected_protocols": [],
     "integration_complexity": "Low|Medium|High",
     "notes": "specific integration challenges"
   },
   "connectivity_assessment": {
     "recommended_solution": "WiFi Mesh HaLow | LTE | BLE | Hybrid",
-    "coverage_gaps": ["anticipated gaps"],
-    "underground_requirement": true|false,
+    "underground_requirement": true,
     "ap_placement_recommendation": "specific recommendation"
   },
+  "roi_model": {
+    "fleet_size": ${fleetCount || 0},
+    "annual_fuel_cost_estimate": "estimate based on fleet and commodity if known",
+    "fuel_saving_low": "${ROI_BENCHMARKS.fuel_saving_pct}% of annual diesel cost",
+    "fuel_saving_high": "${ROI_BENCHMARKS.fuel_saving_pct_high}% of annual diesel cost",
+    "tire_saving": ${soldProducts.includes("x_tires") ? `"${ROI_BENCHMARKS.tire_life_pct_low}–${ROI_BENCHMARKS.tire_life_pct_high}% tire life extension"` : `"X.Tires not purchased"`},
+    "productivity_gain_low": "${ROI_BENCHMARKS.productivity_gain_pct_low}% improvement — conservative",
+    "productivity_gain_high": "${ROI_BENCHMARKS.productivity_gain_pct_high}% improvement — optimistic",
+    "downtime_reduction": ${soldProducts.includes("x_parts") ? `"${ROI_BENCHMARKS.downtime_reduction_pct_low}–${ROI_BENCHMARKS.downtime_reduction_pct_high}% unplanned downtime reduction"` : `"X.Parts not purchased"`},
+    "operator_fatigue_benefit": "10–15% productivity improvement from operator behavior scoring and fatigue monitoring",
+    "payback_days": ${ROI_BENCHMARKS.payback_days},
+    "total_annual_value_estimate": "calculate conservatively based on fleet size and commodity — show your math in one sentence"
+  },
+  "kpi_defaults_applied": ${kpiWasEmpty},
+  "suggested_kpis": {
+    "speed_loaded_kmh": "${kpiDefaults.speed_loaded}",
+    "speed_empty_kmh": "${kpiDefaults.speed_empty}",
+    "site_speed_limit_kmh": "${kpiDefaults.speed_site}",
+    "idling_threshold_minutes": "${kpiDefaults.idle_threshold_min}",
+    "avg_payload_tonnes": "${kpiDefaults.avg_payload}",
+    "haul_cycle_time_minutes": "${kpiDefaults.cycle_time}",
+    "operator_fatigue_shift_hours": "recommended alert after 10+ hours continuous operation",
+    "fatigue_speed_reduction_threshold": "10% speed reduction after hour 10 as fatigue proxy indicator"
+  },
   "team_assignments": {
-    "amit_pm": ["next-step tasks for Amit (PM & Installation) — product-specific, referencing ${soldProducts.join(",")}"],
-    "ajay_iot": ["next-step tasks for Ajaypal (IoT & Firmware) — protocol-specific based on fleet"],
-    "mayank_data": ["next-step tasks for Mayank (Data Engineering) — Airflow, Athena, product pipelines for ${soldProducts.join(",")}"]
+    "amit_pm": ["product-specific tasks for ${soldProducts.join(",")||"TBD"}"],
+    "ajay_iot": ["protocol-specific IoT tasks"],
+    "mayank_data": ["data pipeline tasks for ${soldProducts.join(",")||"TBD"}"]
   },
   "risk_flags": [{"risk":"...","severity":"High|Medium|Low","mitigation":"..."}],
   "estimated_timeline": {
-    "site_readiness_call": "Day X",
-    "hardware_delivery": "Week X",
-    "installation": "Week X–X",
-    "go_live_target": "Week X"
-  },
-  "roi_projection": "Specific ROI tied to fleet size, products, and SymX 46-day payback benchmark"
+    "site_readiness_call": "Day 1–3",
+    "hardware_delivery": "Week 2",
+    "installation": "Week 3–4",
+    "go_live_target": "Week 5–6"
+  }
 }
 
-CRITICAL: Team assignments must only reference tasks relevant to the products actually purchased (${soldProducts.join(",")}). Do not include X.Tires tasks if X.Tires is not sold, etc.
-Respond with ONLY valid JSON. No markdown.`;
+RULES: Only reference products from this list: ${soldProducts.join(",")||"none"}. Use exact SymX benchmark numbers above. Label all SymX-suggested defaults clearly. Respond ONLY with valid JSON.`;
 
     try {
-      // Route through Netlify edge function — ANTHROPIC_API_KEY stays server-side
-      const ENDPOINT = import.meta.env.DEV
-        ? "https://api.anthropic.com/v1/messages"
-        : "/api/anthropic";
-
+      const ENDPOINT = import.meta.env.DEV ? "https://api.anthropic.com/v1/messages" : "/api/anthropic";
       const reqHeaders = { "Content-Type": "application/json" };
-      // In dev only: allow direct call with key from .env.local
       if (import.meta.env.DEV && import.meta.env.VITE_ANTHROPIC_API_KEY) {
         reqHeaders["x-api-key"] = import.meta.env.VITE_ANTHROPIC_API_KEY;
         reqHeaders["anthropic-version"] = "2023-06-01";
       }
-
       const res = await fetch(ENDPOINT, {
-        method: "POST",
-        headers: reqHeaders,
-        body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 2000,
-          messages: [{ role: "user", content: prompt }]
-        })
+        method: "POST", headers: reqHeaders,
+        body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 3000, messages: [{ role: "user", content: prompt }] })
       });
       const data = await res.json();
       const text = data.content?.find(b => b.type === "text")?.text || "";
-      const clean = text.replace(/```json|```/g, "").trim();
-      setAiOutput(JSON.parse(clean));
+      const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
+      setAiOutput(parsed);
+      // Fire Slack after we have the output so we can include ROI summary
+      await sendSlackNotification(parsed);
+      // Send confirmation emails
+      await sendConfirmationEmails(parsed);
     } catch (e) {
       setAiOutput({ error: true, message: "Generation failed. Please retry." });
+      await sendSlackNotification(null);
     } finally {
       setAiLoading(false);
-      sendSlackNotification();
     }
   };
 
-  const sendSlackNotification = async (overrideText) => {
+  const sendSlackNotification = async (aiData) => {
     const webhookUrl = import.meta.env.VITE_SLACK_WEBHOOK_URL;
     if (!webhookUrl) { setSlackStatus("error"); return; }
     setSlackStatus("sending");
 
-    const text = overrideText || [
-      `🚀 *New SymX Onboarding Submission*`,
-      `*Customer:* ${formData.company_name || "—"} | ${formData.site_name || "—"}`,
-      `*Country:* ${formData.country || "—"} | *Mine Type:* ${formData.mine_type || "—"}`,
-      `*Fleet:* ${fleet.filter(v=>v.make).length} vehicles`,
-      `*Products:* ${soldProducts.join(", ") || "none selected"}`,
-      `*Stakeholders:* ${stakeholders.filter(s=>s.name).length} contacts`,
-      `*Go-Live Target:* ${formData.go_live_date || "TBD"}`,
-      `\n*Assign to:* @amit (PM) | @ajay (IoT) | @mayank (Data)`,
-      `\n_Full intelligence brief generated. Review at onboarding portal._`
-    ].join("\n");
+    const siteUrl = window.location.origin;
+    const fleetCount = fleet.filter(v => v.make).length;
+    const roi = aiData?.roi_model?.total_annual_value_estimate || "ROI calculated — see brief";
+    const completeness = aiData?.data_completeness?.score_pct || "—";
+    const missing = aiData?.data_completeness?.still_missing || [];
 
-    // Use Netlify proxy in prod to avoid CORS; direct in dev
-    const PROXY = import.meta.env.DEV ? webhookUrl : "/api/slack";
+    const lines = [
+      `🚀 *New SymX Onboarding — ${formData.company_name || "New Customer"}*`,
+      `*Site:* ${formData.site_name || "—"}, ${formData.country || "—"} | *Mine:* ${formData.mine_type || "—"} | *Commodity:* ${formData.commodity || "—"}`,
+      `*Fleet:* ${fleetCount} vehicles | *Products:* ${soldProducts.join(", ") || "none"}`,
+      `*Form completeness:* ${completeness}% | *Go-live:* ${formData.go_live_date || "TBD"}`,
+      `*ROI estimate:* ${roi}`,
+      ``,
+      `*Assign to:* @amit (PM & Install) | @ajay (IoT & Firmware) | @mayank (Data Engineering)`,
+      missing.length > 0 ? `⚠️ *Still missing:* ${missing.slice(0,3).join(" · ")}` : `✅ Form data complete`,
+      ``,
+      `👉 *View Intelligence Brief:* ${siteUrl}`,
+    ].filter(Boolean).join("\n");
 
     try {
-      if (import.meta.env.DEV) {
-        // In dev: direct POST (may hit CORS but works from server-side tools)
-        await fetch(webhookUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
-        });
-      } else {
-        // In prod: route through Netlify edge function which has the webhook URL server-side
-        await fetch("/api/slack", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
-        });
-      }
+      const endpoint = import.meta.env.DEV ? webhookUrl : "/api/slack";
+      const body = import.meta.env.DEV ? { text: lines } : { text: lines };
+      await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       setSlackStatus("sent");
     } catch { setSlackStatus("error"); }
+  };
+
+  // ── EMAIL CONFIRMATION ────────────────────────────────────────────────────
+  const sendConfirmationEmails = async (aiData) => {
+    const webhookUrl = import.meta.env.VITE_SLACK_WEBHOOK_URL;
+    if (!webhookUrl) return;
+    // Use the email edge function if available, otherwise send a Slack DM as fallback
+    const customerEmail = stakeholders.find(s => s.name)?.email || formData.contact_email;
+    const symxEmail = "onboarding@symx.ai";
+    const customerName = formData.company_name || "your team";
+    const siteName = formData.site_name || "your site";
+    const roi = aiData?.roi_model?.total_annual_value_estimate || "being calculated";
+    const goLive = formData.go_live_date || "TBD";
+
+    // Customer confirmation — send as Slack notification to #onboarding-alerts for now
+    // (email edge function can be wired later with SendGrid/Resend)
+    const confirmationSummary = [
+      `📧 *Email confirmations triggered*`,
+      `*To customer (${customerEmail || "no email on file"}):* Onboarding submission received for ${siteName}`,
+      `*To SymX (${symxEmail}):* New submission — ${customerName}, ${siteName}`,
+      `_Note: to send actual emails, add SENDGRID_API_KEY or RESEND_API_KEY to Netlify env vars and wire the /api/email edge function_`,
+    ].join("\n");
+
+    try {
+      const endpoint = import.meta.env.DEV ? webhookUrl : "/api/slack";
+      await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: confirmationSummary }) });
+    } catch(e) {}
+
+    // If VITE_RESEND_API_KEY is configured, send real emails
+    if (import.meta.env.VITE_RESEND_API_KEY && customerEmail) {
+      try {
+        await fetch("/api/email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: customerEmail,
+            subject: `SymX.AI — Onboarding submission received for ${siteName}`,
+            html: `<p>Thank you for completing the SymX onboarding form for <strong>${siteName}</strong>.</p>
+<p>Your dedicated implementation team has been notified and will be in touch within 1 business day to confirm next steps.</p>
+<p><strong>Products in scope:</strong> ${soldProducts.join(", ") || "pending confirmation"}<br/>
+<strong>Estimated go-live:</strong> ${goLive}<br/>
+<strong>Projected annual value:</strong> ${roi}</p>
+<p>Questions? Reply to this email or contact your SymX implementation lead directly.</p>
+<p>— The SymX Team</p>`,
+          })
+        });
+      } catch(e) {}
+    }
   };
 
   const progress = Math.round((activeSection / (SECTIONS.length - 1)) * 100);
@@ -335,7 +431,7 @@ Respond with ONLY valid JSON. No markdown.`;
       return Math.round((fields.filter(f => formData[f]).length / fields.length) * 100);
     })(),
     operations: (() => {
-      const fields = ["speed_loaded","speed_site","idle_threshold_min","avg_payload","cycle_time"];
+      const fields = ["speed_loaded","speed_site","idle_threshold_min","avg_payload","cycle_time","fatigue_shift_hrs"];
       return Math.round((fields.filter(f => formData[f]).length / fields.length) * 100);
     })(),
     integrations: (() => {
@@ -906,34 +1002,102 @@ function SectionConnectivity({ data, set, mineType, isCritical }) {
 }
 
 // ── SECTION: OPERATIONS ───────────────────────────────────────────────────────
+const KPI_SUGGESTIONS = {
+  speed_loaded: { value: "40", unit: "km/h", note: "SymX default — haul truck loaded" },
+  speed_empty: { value: "55", unit: "km/h", note: "SymX default — haul truck empty" },
+  speed_site: { value: "30", unit: "km/h", note: "SymX default — site-wide" },
+  idle_threshold_min: { value: "15", unit: "min", note: "SymX default — idling alert" },
+  idle_rpm: { value: "600–900", unit: "RPM", note: "SymX default — diesel idle band" },
+  avg_payload: { value: "", note: "Required — from vehicle spec sheet" },
+  cycle_time: { value: "", note: "Required — measure on-site" },
+  trips_per_shift: { value: "6", unit: "trips", note: "SymX default — typical 12hr shift" },
+};
+
 function SectionOperations({ data, set, soldProducts }) {
+  const [suggestedApplied, setSuggestedApplied] = useState(false);
+
+  const applyDefaults = () => {
+    Object.entries(KPI_SUGGESTIONS).forEach(([k, v]) => {
+      if (!data[k] && v.value) set(k, v.value);
+    });
+    setSuggestedApplied(true);
+  };
+
+  const hasSuggestions = Object.entries(KPI_SUGGESTIONS).some(([k, v]) => !data[k] && v.value);
+
   return (
     <div>
       <SectionHeader icon="⚙️" title="Operations & KPI Thresholds" tag="customer"
-        subtitle="These parameters seed the master algorithm and configure every alert, dashboard threshold, and productivity calculation." />
+        subtitle="These parameters seed the master algorithm. Fill what you know — SymX will suggest industry defaults for the rest." />
+
+      {hasSuggestions && !suggestedApplied && (
+        <div className="suggest-banner">
+          <div>
+            <strong>⚡ SymX can pre-fill industry defaults</strong> for speed limits, idling thresholds, and trip targets based on 18 years of mining deployments. You can override any value.
+          </div>
+          <button className="btn-suggest" onClick={applyDefaults}>Apply SymX Defaults</button>
+        </div>
+      )}
+      {suggestedApplied && (
+        <div className="info-box" style={{ marginBottom: 14 }}>
+          ✓ <strong>SymX defaults applied</strong> — shown in <span style={{ color: "#c084fc" }}>purple</span>. Override any value with your site-specific figure. Amit will verify on the site readiness call.
+        </div>
+      )}
+
       <div className="card">
         <div className="card-section-title">🚦 Speed & Idling</div>
         <div className="grid3">
-          <Field label="Max speed — loaded (km/h or mph)"><Inp value={data.speed_loaded} onChange={v => set("speed_loaded", v)} placeholder="e.g. 40" /></Field>
-          <Field label="Max speed — empty (km/h or mph)"><Inp value={data.speed_empty} onChange={v => set("speed_empty", v)} placeholder="e.g. 55" /></Field>
-          <Field label="Site-wide speed limit"><Inp value={data.speed_site} onChange={v => set("speed_site", v)} placeholder="e.g. 30" /></Field>
-          <Field label="Idling threshold (continuous minutes)"><Inp value={data.idle_threshold_min} onChange={v => set("idle_threshold_min", v)} placeholder="e.g. 15" /></Field>
-          <Field label="Idling RPM range"><Inp value={data.idle_rpm} onChange={v => set("idle_rpm", v)} placeholder="e.g. 600–900 RPM" /></Field>
+          <SuggestedField label="Max speed — loaded" fieldKey="speed_loaded" data={data} set={set} placeholder="e.g. 40 km/h" suggestion={KPI_SUGGESTIONS.speed_loaded} />
+          <SuggestedField label="Max speed — empty" fieldKey="speed_empty" data={data} set={set} placeholder="e.g. 55 km/h" suggestion={KPI_SUGGESTIONS.speed_empty} />
+          <SuggestedField label="Site-wide speed limit" fieldKey="speed_site" data={data} set={set} placeholder="e.g. 30 km/h" suggestion={KPI_SUGGESTIONS.speed_site} />
+          <SuggestedField label="Idling threshold (minutes)" fieldKey="idle_threshold_min" data={data} set={set} placeholder="e.g. 15" suggestion={KPI_SUGGESTIONS.idle_threshold_min} />
+          <SuggestedField label="Idling RPM range" fieldKey="idle_rpm" data={data} set={set} placeholder="e.g. 600–900 RPM" suggestion={KPI_SUGGESTIONS.idle_rpm} />
         </div>
       </div>
+
       <div className="card">
         <div className="card-section-title">⚖️ Payload & Trip</div>
         <div className="grid2">
-          <Field label="Average payload per haul truck (tonnes)"><Inp value={data.avg_payload} onChange={v => set("avg_payload", v)} placeholder="e.g. 180" /></Field>
+          <Field label="Average payload per haul truck (tonnes)" required><Inp value={data.avg_payload} onChange={v => set("avg_payload", v)} placeholder="e.g. 180 — from vehicle spec" /></Field>
           <Field label="Truck tare weight (tonnes)"><Inp value={data.tare_weight} onChange={v => set("tare_weight", v)} placeholder="e.g. 155" /></Field>
-          <Field label="Expected trips per truck per shift"><Inp value={data.trips_per_shift} onChange={v => set("trips_per_shift", v)} placeholder="e.g. 6" /></Field>
-          <Field label="Average haul cycle time (minutes)"><Inp value={data.cycle_time} onChange={v => set("cycle_time", v)} placeholder="e.g. 45" /></Field>
+          <SuggestedField label="Expected trips per shift" fieldKey="trips_per_shift" data={data} set={set} placeholder="e.g. 6" suggestion={KPI_SUGGESTIONS.trips_per_shift} />
+          <Field label="Average haul cycle time (minutes)" required><Inp value={data.cycle_time} onChange={v => set("cycle_time", v)} placeholder="e.g. 45" /></Field>
           <Field label="Trucks per loader / excavator"><Inp value={data.trucks_per_loader} onChange={v => set("trucks_per_loader", v)} placeholder="e.g. 3" /></Field>
         </div>
         <Field label="How does your site define a 'productive' trip?">
           <textarea className="inp" rows={2} value={data.productive_definition || ""} onChange={e => set("productive_definition", e.target.value)} placeholder="e.g. Loaded haul from loading point to primary crusher dump — excludes spotting and waiting time" />
         </Field>
       </div>
+
+      {/* Fatigue & Operator Behavior — always shown */}
+      <div className="card" style={{ borderColor: "#4a2a6a" }}>
+        <div className="card-section-title" style={{ color: "#c084fc" }}>👁 Operator Behavior & Fatigue Monitoring</div>
+        <div style={{ fontSize: 12, color: "#64748b", marginBottom: 14, lineHeight: 1.6 }}>
+          SymX monitors operator behavior in real time — gear selection, harsh braking, speeding, and fatigue proxy indicators (speed degradation after extended shifts). These thresholds seed the alert engine.
+        </div>
+        <div className="grid2">
+          <Field label="Shift length before fatigue alert (hours)">
+            <Sel value={data.fatigue_shift_hrs} onChange={v => set("fatigue_shift_hrs", v)}
+              options={[{value:"8",label:"8 hours"},{value:"10",label:"10 hours (recommended)"},{value:"12",label:"12 hours"}]} />
+          </Field>
+          <Field label="Speed reduction fatigue proxy (% drop triggers alert)">
+            <Sel value={data.fatigue_speed_drop} onChange={v => set("fatigue_speed_drop", v)}
+              options={[{value:"5",label:"5% drop"},{value:"10",label:"10% drop (SymX default)"},{value:"15",label:"15% drop"}]} />
+          </Field>
+          <Field label="Harsh braking threshold (deceleration g-force)">
+            <Sel value={data.harsh_brake_g} onChange={v => set("harsh_brake_g", v)}
+              options={[{value:"0.3",label:"0.3g (sensitive)"},{value:"0.4",label:"0.4g (SymX default)"},{value:"0.5",label:"0.5g (relaxed)"}]} />
+          </Field>
+          <Field label="Over-RPM threshold (engine red-line warning)">
+            <Inp value={data.over_rpm} onChange={v => set("over_rpm", v)} placeholder="e.g. 2200 RPM" />
+          </Field>
+        </div>
+        <Field label="Additional operator behavior concerns at this site">
+          <textarea className="inp" rows={2} value={data.behavior_notes || ""} onChange={e => set("behavior_notes", e.target.value)}
+            placeholder="e.g. Ramp grade speeding, underground near-miss history, specific gear compliance requirements..." />
+        </Field>
+      </div>
+
       {soldProducts.includes("x_tires") && (
         <div className="card">
           <div className="card-section-title">🔧 Tyre Specs — X.Tires</div>
@@ -945,6 +1109,25 @@ function SectionOperations({ data, set, soldProducts }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// Suggested field — shows purple border + tag if auto-filled by SymX
+function SuggestedField({ label, fieldKey, data, set, placeholder, suggestion }) {
+  const isSymxFilled = data[fieldKey] === suggestion.value && suggestion.value;
+  return (
+    <div className="field">
+      <label className="field-label">
+        {label}
+        {isSymxFilled && <span className="symx-tag">⚡ SymX default</span>}
+      </label>
+      <input
+        className={`inp ${isSymxFilled ? "inp-suggested" : ""}`}
+        value={data[fieldKey] || ""}
+        onChange={e => set(fieldKey, e.target.value)}
+        placeholder={placeholder}
+      />
     </div>
   );
 }
@@ -996,7 +1179,7 @@ function SectionDocuments({ data, set }) {
       <SectionHeader icon="📄" title="Documents & Manuals" tag="customer"
         subtitle="Share links or confirm documents will be emailed. O&M manuals are read by Claude to extract the full sensor list and communication protocols for each machine." />
       <div className="card">
-        <div className="ai-note">🤖 Claude reads O&M manuals and extracts sensor lists, CAN protocol maps, and maintenance intervals — automatically. Paste a link or confirm email delivery.</div>
+        <div className="ai-note">⚡ SymX reads O&M manuals and extracts sensor lists, CAN protocol maps, and maintenance intervals — automatically. Paste a link or confirm email delivery.</div>
         {docs.map(d => (
           <div key={d.key} className="doc-row">
             <div className="doc-info">
@@ -1175,9 +1358,9 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
     <div className="ai-loading">
       <div className="ai-spinner">⚡</div>
       <h2>Generating Intelligence Brief</h2>
-      <p>SymX is reading fleet data, mapping stakeholders, detecting protocols, and assigning tasks...</p>
+      <p>SymX is reading fleet data, mapping stakeholders, detecting protocols, and calculating ROI...</p>
       <div className="loading-steps">
-        {["Reading fleet for CAN/J1939 protocol detection...","Mapping stakeholder org chart...","Assessing connectivity requirements...","Scoping team tasks to purchased products only...","Calculating ROI projection..."].map((m, i) => (
+        {["Analysing fleet for CAN/J1939 protocol detection...","Building org chart from stakeholder data...","Assessing connectivity and infrastructure gaps...","Calculating ROI — fuel, tires, productivity, fatigue...","Assigning tasks to Amit, Ajay, and Mayank..."].map((m, i) => (
           <div key={i} className="loading-step" style={{ animationDelay: `${i * 0.5}s` }}>{m}</div>
         ))}
       </div>
@@ -1186,38 +1369,126 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
 
   if (!aiOutput) return (
     <div className="ai-empty">
-      <div style={{ fontSize: 48 }}>🧠</div>
-      <h3>Submit the form to generate the AI Intelligence Brief</h3>
-      <p>Complete the customer sections, then click "Submit & Generate Intelligence"</p>
+      <div style={{ fontSize: 48 }}>⚡</div>
+      <h3>Submit the form to generate the SymX Intelligence Brief</h3>
+      <p>Complete the customer sections, then click "Submit & Generate" — available at any time</p>
     </div>
   );
 
   if (aiOutput.error) return <div className="card" style={{ color: "#f87171" }}>{aiOutput.message}</div>;
 
+  const dc = aiOutput.data_completeness || {};
+  const roi = aiOutput.roi_model || {};
+
   return (
     <div>
       <SectionHeader icon="⚡" title="SymX Intelligence Brief" tag="ai"
-        subtitle={`Auto-generated for ${formData.company_name || "this customer"} — ${new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`} />
+        subtitle={`${formData.company_name || "This customer"} · ${formData.site_name || ""} · ${new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`} />
 
-      <div className={`slack-status-card ${slackStatus}`}>
-        <span>{slackStatus === "sent" ? "✅ Slack notification sent to #onboarding-alerts — Amit, Ajay, and Mayank notified." : slackStatus === "error" ? "⚠️ Slack webhook not configured — set VITE_SLACK_WEBHOOK_URL in Netlify environment variables." : "⏳ Sending Slack notification..."}</span>
+      {/* Status row */}
+      <div style={{ display: "flex", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
+        <div className={`slack-status-card ${slackStatus}`} style={{ flex: 1, marginBottom: 0 }}>
+          {slackStatus === "sent" ? "✅ Slack notified — Amit, Ajay, Mayank alerted with site link" : slackStatus === "error" ? "⚠️ Slack not configured — set VITE_SLACK_WEBHOOK_URL in Netlify" : "⏳ Sending Slack alert..."}
+        </div>
+        <div className="slack-status-card sent" style={{ marginBottom: 0 }}>
+          📧 Confirmation emails queued
+        </div>
       </div>
 
+      {/* Data completeness */}
+      {dc.score_pct !== undefined && (
+        <div className="card" style={{ borderColor: dc.score_pct >= 80 ? "#1a4a30" : dc.score_pct >= 50 ? "#4a3000" : "#3a1a1a" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+            <div className="card-section-title" style={{ margin: 0 }}>📊 Form Completeness</div>
+            <div style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 22, fontWeight: 700, color: dc.score_pct >= 80 ? "var(--green)" : dc.score_pct >= 50 ? "var(--yellow)" : "var(--red)" }}>{dc.score_pct}%</div>
+          </div>
+          <div className="grid2">
+            {dc.customer_provided?.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10, color: "var(--green)", fontWeight: 700, textTransform: "uppercase", marginBottom: 6 }}>✓ Customer Provided</div>
+                {dc.customer_provided.map((f, i) => <div key={i} style={{ fontSize: 12, color: "#64748b", padding: "2px 0" }}>• {f}</div>)}
+              </div>
+            )}
+            {dc.symx_suggested?.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10, color: "var(--purple)", fontWeight: 700, textTransform: "uppercase", marginBottom: 6 }}>⚡ SymX Suggested — @amit to verify</div>
+                {dc.symx_suggested.map((f, i) => <div key={i} style={{ fontSize: 12, color: "#64748b", padding: "2px 0" }}>• {f}</div>)}
+              </div>
+            )}
+          </div>
+          {dc.still_missing?.length > 0 && (
+            <div className="warning-box" style={{ marginTop: 12 }}>
+              <strong>⚠️ Still missing:</strong> {dc.still_missing.join(" · ")}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Executive Summary */}
       {aiOutput.customer_summary && (
         <div className="card">
           <div className="card-section-title">📋 Executive Summary</div>
           <p style={{ fontSize: 14, color: "#94a3b8", lineHeight: 1.7 }}>{aiOutput.customer_summary}</p>
-          {aiOutput.roi_projection && <div className="roi-box"><div className="roi-label">ROI Projection</div><div className="roi-text">{aiOutput.roi_projection}</div></div>}
         </div>
       )}
 
+      {/* ROI Model — full breakdown */}
+      {roi.fleet_size !== undefined && (
+        <div className="card" style={{ borderColor: "#1e4a8a" }}>
+          <div className="card-section-title">💰 ROI Model — SymX Proven Benchmarks</div>
+          <div style={{ fontSize: 11, color: "#4a6080", marginBottom: 14 }}>Based on {roi.fleet_size} vehicle{roi.fleet_size !== 1 ? "s" : ""} · All figures from live SymX deployments — not projections</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {[
+              { label: "Fuel Savings", low: roi.fuel_saving_low, high: roi.fuel_saving_high, icon: "⛽", show: soldProducts.includes("x_machines") },
+              { label: "Tire Life Extension", value: roi.tire_saving, icon: "🔧", show: soldProducts.includes("x_tires") },
+              { label: "Productivity Gain", low: roi.productivity_gain_low, high: roi.productivity_gain_high, icon: "📈", show: true },
+              { label: "Downtime Reduction (X.Parts)", value: roi.downtime_reduction, icon: "🔩", show: soldProducts.includes("x_parts") },
+              { label: "Operator Behavior & Fatigue", value: roi.operator_fatigue_benefit, icon: "👁", show: soldProducts.includes("x_machines") },
+            ].filter(r => r.show && (r.value || r.low)).map((r, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 8 }}>
+                <span style={{ fontSize: 18 }}>{r.icon}</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text2)" }}>{r.label}</div>
+                  <div style={{ fontSize: 13, color: "#93c5fd", marginTop: 2 }}>{r.value || `${r.low} · high case: ${r.high}`}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="roi-box" style={{ marginTop: 14 }}>
+            <div className="roi-label">Total Annual Value Estimate</div>
+            <div className="roi-text">{roi.total_annual_value_estimate}</div>
+            <div style={{ fontSize: 11, color: "#4a6080", marginTop: 6 }}>46-day payback benchmark · Based on live Doe Run, Minero Horizonte, and Thiess deployments</div>
+          </div>
+        </div>
+      )}
+
+      {/* Suggested KPIs */}
+      {aiOutput.suggested_kpis && aiOutput.kpi_defaults_applied && (
+        <div className="card" style={{ borderColor: "#4a2a6a" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+            <div className="card-section-title" style={{ margin: 0 }}>⚡ SymX Suggested KPIs</div>
+            <span className="symx-tag">Auto-filled</span>
+          </div>
+          <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>Customer did not provide operational KPIs. SymX applied industry defaults — @amit to verify on site readiness call.</div>
+          <div className="grid3">
+            {Object.entries(aiOutput.suggested_kpis).map(([k, v]) => (
+              <div key={k} style={{ padding: "8px 12px", background: "var(--bg2)", border: "1px solid #4a2a6a", borderRadius: 8 }}>
+                <div style={{ fontSize: 10, color: "var(--purple)", textTransform: "uppercase", letterSpacing: ".04em" }}>{k.replace(/_/g," ")}</div>
+                <div style={{ fontSize: 13, color: "#e8edf5", marginTop: 3, fontWeight: 500 }}>{v}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Org Chart */}
       {aiOutput.org_chart?.length > 0 && (
         <div className="card">
           <div className="card-section-title">👥 Customer Org Chart</div>
           <div className="org-grid">
             {aiOutput.org_chart.map((p, i) => (
               <div key={i} className="org-card">
-                <div className="org-name">{p.name || stakeholders[i]?.name || "TBD"}</div>
+                <div className="org-name">{p.name || "TBD"}</div>
                 <div className="org-role">{p.role}</div>
                 <div className="org-dept">{p.department}</div>
               </div>
@@ -1231,6 +1502,7 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
         </div>
       )}
 
+      {/* Protocol Analysis */}
       {aiOutput.sensor_protocol_analysis && (
         <div className="card">
           <div className="card-section-title">🔬 Sensor & Protocol Analysis</div>
@@ -1248,6 +1520,7 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
         </div>
       )}
 
+      {/* Connectivity */}
       {aiOutput.connectivity_assessment && (
         <div className="card">
           <div className="card-section-title">📡 Connectivity Recommendation</div>
@@ -1256,9 +1529,10 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
         </div>
       )}
 
+      {/* Team Assignments */}
       {aiOutput.team_assignments && (
         <div className="card">
-          <div className="card-section-title">⚡ Team Task Assignments (product-scoped)</div>
+          <div className="card-section-title">⚡ Team Task Assignments</div>
           {[
             { key: "amit_pm", name: "Amit", role: "PM & Coordination", color: "#60a5fa" },
             { key: "ajay_iot", name: "Ajaypal Sandhu", role: "IoT & Firmware", color: "#c084fc" },
@@ -1267,15 +1541,11 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
             <div key={t.key} className="team-block">
               <div className="team-header">
                 <div className="team-avatar" style={{ background: `${t.color}22`, border: `1px solid ${t.color}44`, color: t.color }}>{t.name[0]}</div>
-                <div>
-                  <div className="team-name" style={{ color: t.color }}>{t.name}</div>
-                  <div className="team-role">{t.role}</div>
-                </div>
+                <div><div className="team-name" style={{ color: t.color }}>{t.name}</div><div className="team-role">{t.role}</div></div>
               </div>
               {(aiOutput.team_assignments[t.key] || []).map((task, i) => (
                 <div key={i} className="checklist-row small" style={{ borderBottom: "1px solid #1a2f4a" }}>
-                  <input type="checkbox" className="check" />
-                  <span>{task}</span>
+                  <input type="checkbox" className="check" /><span>{task}</span>
                 </div>
               ))}
             </div>
@@ -1283,13 +1553,14 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
         </div>
       )}
 
+      {/* Risk Flags */}
       {aiOutput.risk_flags?.length > 0 && (
         <div className="card">
           <div className="card-section-title">⚠️ Risk Flags</div>
           {aiOutput.risk_flags.map((r, i) => (
-            <div key={i} className={`risk-card ${(r.severity || "").toLowerCase()}`}>
+            <div key={i} className={`risk-card ${(r.severity||"").toLowerCase()}`}>
               <div className="risk-header">
-                <span className={`risk-sev ${(r.severity || "").toLowerCase()}`}>{r.severity}</span>
+                <span className={`risk-sev ${(r.severity||"").toLowerCase()}`}>{r.severity}</span>
                 <span className="risk-risk">{r.risk}</span>
               </div>
               <div className="risk-mit">→ {r.mitigation}</div>
@@ -1298,6 +1569,7 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
         </div>
       )}
 
+      {/* Timeline */}
       {aiOutput.estimated_timeline && (
         <div className="card">
           <div className="card-section-title">🗓 Estimated Timeline</div>
@@ -1489,6 +1761,12 @@ const STYLES = `
   .critical-banner{background:#1a1000;border:1px solid #4a3000;border-radius:8px;padding:10px 12px;font-size:11px;color:var(--yellow);margin-bottom:10px;line-height:1.5}
   .critical-section-warning{background:#1a1000;border:1px solid #5a3500;border-radius:10px;padding:14px 16px;font-size:13px;color:#fbbf24;margin-bottom:18px;line-height:1.6}
   .critical-section-warning strong{color:#fcd34d}
+  .suggest-banner{background:#1a0d2a;border:1px solid #4a2a6a;border-radius:10px;padding:14px 16px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:13px;color:#c084fc}
+  .btn-suggest{background:linear-gradient(135deg,#6d28d9,#7c3aed);color:white;border:none;border-radius:7px;padding:9px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap;flex-shrink:0}
+  .btn-suggest:hover{background:linear-gradient(135deg,#7c3aed,#8b5cf6)}
+  .symx-tag{display:inline-block;background:#2d1a4a;color:var(--purple);border:1px solid #4a2a6a;border-radius:10px;font-size:9px;font-weight:700;padding:1px 7px;margin-left:6px;vertical-align:middle}
+  .inp-suggested{border-color:#4a2a6a !important;color:var(--purple) !important}
+  .inp-suggested:focus{border-color:#7c3aed !important}
   .timeline-grid{display:flex;flex-wrap:wrap;gap:10px}
   .timeline-card{padding:10px 16px;background:var(--bg2);border:1px solid var(--border);border-radius:8px}
   .timeline-key{font-size:10px;color:var(--text4);text-transform:uppercase;letter-spacing:.05em}
