@@ -1,0 +1,1239 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+// ── CONSTANTS ────────────────────────────────────────────────────────────────
+
+const PRODUCTS = [
+  { id: "x_machines", label: "X.Machines", desc: "Fleet telemetry — engine, speed, fuel, utilisation", hw: "Symbot telematics device (CAN/J1939)" },
+  { id: "x_parts",    label: "X.Parts",    desc: "Predictive health + work order management",         hw: "Derived from X.Machines sensors" },
+  { id: "x_tires",   label: "X.Tires",    desc: "TPMS — real-time tire pressure & life prediction",  hw: "TPMS sensor per tire position" },
+  { id: "x_inspect", label: "X.Inspect",  desc: "Pre-shift inspection app — photos, logs, compliance",hw: "Mobile app only (iOS / Android)" },
+  { id: "x_dispatch",label: "X.Dispatch", desc: "Live fleet dispatch — GPS (surface) / BLE (underground)", hw: "GPS or BLE beacons" },
+  { id: "x_radar",   label: "X.Radar",    desc: "Internal data visibility & validation dashboard",   hw: "No hardware — software only" },
+];
+
+const STAKEHOLDER_ROLES = [
+  "Mine Manager / Operations Director","Shift Supervisor","Maintenance Lead","Maintenance Technician",
+  "IT Lead","Safety Officer","Site Planner / Scheduler","Dispatcher","Procurement Lead","Finance / Commercial Lead",
+];
+
+const VEHICLE_TYPES = ["Haul Truck","Front-End Loader","Excavator","LHD (Underground)","Drill","Dozer","Grader","Water Truck","Fuel Truck","Service Vehicle","Other"];
+const PROTOCOLS = [
+  { value: "j1939", label: "J1939 (SAE CAN)" },
+  { value: "j1708", label: "J1708 / J1587" },
+  { value: "oem_proprietary", label: "OEM Proprietary CAN" },
+  { value: "open_can", label: "Open CAN" },
+  { value: "mixed", label: "Mixed / Unknown" },
+];
+
+const FLEET_CSV_TEMPLATE = `make,model,serial,asset_id,vehicle_type,year,protocol,payload_sensor,tpms
+Caterpillar,793F,CAT793F-00123,HT-047,Haul Truck,2019,j1939,no,no
+Komatsu,PC4000,PC4000-00456,EX-012,Excavator,2021,j1939,no,no`;
+
+const SECTIONS = [
+  { id: "company",      label: "Company & Site",          icon: "🏔️", owner: "customer" },
+  { id: "products",     label: "Products Purchased",      icon: "📦", owner: "customer" },
+  { id: "stakeholders", label: "Stakeholder Directory",   icon: "👥", owner: "customer" },
+  { id: "fleet",        label: "Fleet & Vehicles",        icon: "🚛", owner: "customer" },
+  { id: "connectivity", label: "Site Connectivity",       icon: "📡", owner: "customer" },
+  { id: "operations",   label: "Operations & KPIs",       icon: "⚙️", owner: "customer" },
+  { id: "integrations", label: "Existing Systems",        icon: "🔗", owner: "customer" },
+  { id: "documents",    label: "Documents & Manuals",     icon: "📄", owner: "customer" },
+  { id: "symx_pm",      label: "PM & Installation",       icon: "📋", owner: "symx",     team: "Amit" },
+  { id: "symx_iot",     label: "IoT, Firmware & Connectivity", icon: "🔌", owner: "symx", team: "Amit + Ajaypal" },
+  { id: "symx_data",    label: "Data Engineering",        icon: "🧱", owner: "symx",     team: "Mayank" },
+  { id: "intelligence", label: "AI Intelligence Brief",   icon: "🧠", owner: "ai" },
+];
+
+const EMPTY_VEHICLE = () => ({
+  id: crypto.randomUUID(), make: "", model: "", serial: "", asset_id: "",
+  vehicle_type: "", year: "", protocol: "", payload_sensor: "", tpms: ""
+});
+
+const EMPTY_STAKEHOLDER = () => ({
+  id: crypto.randomUUID(), name: "", role: "", email: "", phone: "",
+  access: "", alert_channel: ""
+});
+
+// ── STORAGE ──────────────────────────────────────────────────────────────────
+const STORAGE_KEY = "symx_onboarding_v1";
+
+function saveState(state) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
+}
+function loadState() {
+  try { const s = localStorage.getItem(STORAGE_KEY); return s ? JSON.parse(s) : null; } catch(e) { return null; }
+}
+function clearState() {
+  try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
+}
+
+// ── MAIN APP ─────────────────────────────────────────────────────────────────
+export default function App() {
+  const saved = loadState();
+
+  const [activeSection, setActiveSection] = useState(0);
+  const [formData, setFormData]   = useState(saved?.formData   || {});
+  const [fleet, setFleet]         = useState(saved?.fleet       || [EMPTY_VEHICLE()]);
+  const [stakeholders, setStakeholders] = useState(saved?.stakeholders || [EMPTY_STAKEHOLDER()]);
+  const [products, setProducts]   = useState(saved?.products   || {});
+  const [aiOutput, setAiOutput]   = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [slackStatus, setSlackStatus] = useState(null); // null | "sending" | "sent" | "error"
+  const [saveIndicator, setSaveIndicator] = useState(false);
+  const topRef = useRef(null);
+  const saveTimer = useRef(null);
+
+  // Auto-save every change with debounce
+  useEffect(() => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      saveState({ formData, fleet, stakeholders, products });
+      setSaveIndicator(true);
+      setTimeout(() => setSaveIndicator(false), 1500);
+    }, 800);
+  }, [formData, fleet, stakeholders, products]);
+
+  const set = (k, v) => setFormData(p => ({ ...p, [k]: v }));
+
+  // Fleet operations
+  const fleetAdd  = ()         => setFleet(p => [...p, EMPTY_VEHICLE()]);
+  const fleetSet  = (id, k, v) => setFleet(p => p.map(r => r.id === id ? { ...r, [k]: v } : r));
+  const fleetDel  = (id)       => setFleet(p => p.filter(r => r.id !== id));
+  const fleetDup  = (id)       => {
+    const idx = fleet.findIndex(r => r.id === id);
+    const copy = { ...fleet[idx], id: crypto.randomUUID(), serial: "", asset_id: "" };
+    setFleet(p => [...p.slice(0, idx + 1), copy, ...p.slice(idx + 1)]);
+  };
+
+  // CSV bulk import
+  const handleCSVImport = (text) => {
+    const lines = text.trim().split("\n");
+    const headers = lines[0].split(",").map(h => h.trim().toLowerCase().replace(/\s+/g,"_"));
+    const rows = lines.slice(1).filter(l => l.trim()).map(line => {
+      const vals = line.split(",");
+      const obj = EMPTY_VEHICLE();
+      headers.forEach((h, i) => { if (obj.hasOwnProperty(h)) obj[h] = (vals[i] || "").trim(); });
+      return obj;
+    });
+    if (rows.length) setFleet(rows);
+  };
+
+  // Stakeholder operations
+  const shAdd = ()          => setStakeholders(p => [...p, EMPTY_STAKEHOLDER()]);
+  const shSet = (id, k, v)  => setStakeholders(p => p.map(r => r.id === id ? { ...r, [k]: v } : r));
+  const shDel = (id)        => setStakeholders(p => p.filter(r => r.id !== id));
+
+  // Products
+  const toggleProduct = id => setProducts(p => ({ ...p, [id]: !p[id] }));
+  const soldProducts = Object.entries(products).filter(([,v]) => v).map(([k]) => k);
+
+  const handleSubmit = async () => {
+    setSubmitted(true);
+    setActiveSection(11);
+    setAiLoading(true);
+    topRef.current?.scrollIntoView({ behavior: "smooth" });
+    await generateBrief();
+  };
+
+  const generateBrief = async () => {
+    const fleetSummary = fleet.filter(v => v.make).map(v =>
+      `${v.make} ${v.model} (${v.vehicle_type || "unknown type"}) — protocol: ${v.protocol || "unknown"}, asset_id: ${v.asset_id}`
+    ).join("; ");
+
+    const stakeholderSummary = stakeholders.filter(s => s.name).map(s =>
+      `${s.name} — ${s.role}`
+    ).join(", ");
+
+    const prompt = `You are the intelligence engine for SymX.AI. A customer has completed their onboarding intake.
+
+FLEET (${fleet.filter(v=>v.make).length} vehicles): ${fleetSummary}
+STAKEHOLDERS: ${stakeholderSummary}
+PRODUCTS PURCHASED: ${soldProducts.join(", ")}
+MINE TYPE: ${formData.mine_type || "unknown"}
+SITE: ${formData.site_name || ""}, ${formData.country || ""}
+COMMODITY: ${formData.commodity || ""}
+EXISTING SYSTEMS: FMS=${formData.fms||"none"}, CMMS=${formData.cmms||"none"}, ERP=${formData.erp||"none"}
+CONNECTIVITY: WiFi=${formData.wifi_ssid?"provided":"missing"}, Port443=${formData.port_443||"unknown"}, LTE=${formData.lte_coverage||"unknown"}
+
+Generate a Customer Intelligence Brief as JSON:
+{
+  "customer_summary": "2-3 sentence operational summary",
+  "org_chart": [{"name":"...","role":"...","department":"Operations|Maintenance|IT|Safety"}],
+  "missing_roles": ["roles not yet named that are critical for go-live"],
+  "sensor_protocol_analysis": {
+    "detected_protocols": ["list from fleet"],
+    "j1939_vehicles": ["makes known for J1939"],
+    "oem_proprietary_vehicles": ["makes with proprietary protocols"],
+    "integration_complexity": "Low|Medium|High",
+    "notes": "specific integration challenges"
+  },
+  "connectivity_assessment": {
+    "recommended_solution": "WiFi Mesh HaLow | LTE | BLE | Hybrid",
+    "coverage_gaps": ["anticipated gaps"],
+    "underground_requirement": true|false,
+    "ap_placement_recommendation": "specific recommendation"
+  },
+  "team_assignments": {
+    "amit_pm": ["next-step tasks for Amit (PM & Installation) — product-specific, referencing ${soldProducts.join(",")}"],
+    "ajay_iot": ["next-step tasks for Ajaypal (IoT & Firmware) — protocol-specific based on fleet"],
+    "mayank_data": ["next-step tasks for Mayank (Data Engineering) — Airflow, Athena, product pipelines for ${soldProducts.join(",")}"]
+  },
+  "risk_flags": [{"risk":"...","severity":"High|Medium|Low","mitigation":"..."}],
+  "estimated_timeline": {
+    "site_readiness_call": "Day X",
+    "hardware_delivery": "Week X",
+    "installation": "Week X–X",
+    "go_live_target": "Week X"
+  },
+  "roi_projection": "Specific ROI tied to fleet size, products, and SymX 46-day payback benchmark"
+}
+
+CRITICAL: Team assignments must only reference tasks relevant to the products actually purchased (${soldProducts.join(",")}). Do not include X.Tires tasks if X.Tires is not sold, etc.
+Respond with ONLY valid JSON. No markdown.`;
+
+    try {
+      // Route through Netlify edge function — ANTHROPIC_API_KEY stays server-side
+      const ENDPOINT = import.meta.env.DEV
+        ? "https://api.anthropic.com/v1/messages"
+        : "/api/anthropic";
+
+      const reqHeaders = { "Content-Type": "application/json" };
+      // In dev only: allow direct call with key from .env.local
+      if (import.meta.env.DEV && import.meta.env.VITE_ANTHROPIC_API_KEY) {
+        reqHeaders["x-api-key"] = import.meta.env.VITE_ANTHROPIC_API_KEY;
+        reqHeaders["anthropic-version"] = "2023-06-01";
+      }
+
+      const res = await fetch(ENDPOINT, {
+        method: "POST",
+        headers: reqHeaders,
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 2000,
+          messages: [{ role: "user", content: prompt }]
+        })
+      });
+      const data = await res.json();
+      const text = data.content?.find(b => b.type === "text")?.text || "";
+      const clean = text.replace(/```json|```/g, "").trim();
+      setAiOutput(JSON.parse(clean));
+    } catch (e) {
+      setAiOutput({ error: true, message: "Generation failed. Please retry." });
+    } finally {
+      setAiLoading(false);
+      sendSlackNotification();
+    }
+  };
+
+  const sendSlackNotification = async () => {
+    const webhookUrl = import.meta.env.VITE_SLACK_WEBHOOK_URL;
+    if (!webhookUrl) { setSlackStatus("error"); return; }
+    setSlackStatus("sending");
+    const text = [
+      `🚀 *New SymX Onboarding Submission*`,
+      `*Customer:* ${formData.company_name || "—"} | ${formData.site_name || "—"}`,
+      `*Country:* ${formData.country || "—"} | *Mine Type:* ${formData.mine_type || "—"}`,
+      `*Fleet:* ${fleet.filter(v=>v.make).length} vehicles`,
+      `*Products:* ${soldProducts.join(", ") || "none selected"}`,
+      `*Stakeholders:* ${stakeholders.filter(s=>s.name).length} contacts`,
+      `*Go-Live Target:* ${formData.go_live_date || "TBD"}`,
+      `\n*Assign to:* @amit (PM) | @ajay (IoT) | @mayank (Data)`,
+      `\n_Full intelligence brief generated. Review at onboarding portal._`
+    ].join("\n");
+    try {
+      await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      setSlackStatus("sent");
+    } catch { setSlackStatus("error"); }
+  };
+
+  const progress = Math.round((activeSection / (SECTIONS.length - 1)) * 100);
+  const customerSections = SECTIONS.filter(s => s.owner === "customer");
+  const internalSections = SECTIONS.filter(s => s.owner !== "customer");
+
+  return (
+    <div className="app">
+      <style>{STYLES}</style>
+
+      {/* Header */}
+      <header className="header" ref={topRef}>
+        <div className="header-left">
+          <div className="logo">S</div>
+          <div>
+            <div className="logo-name">SymX.AI</div>
+            <div className="logo-sub">Customer Intelligence Onboarding</div>
+          </div>
+        </div>
+        <div className="header-right">
+          {saveIndicator && <span className="save-badge">✓ Saved</span>}
+          <div className="progress-badge">{progress}%</div>
+        </div>
+      </header>
+
+      <div className="layout">
+        {/* Sidebar */}
+        <nav className="sidebar">
+          <div className="nav-group">
+            <div className="nav-label">Customer Provides</div>
+            {customerSections.map((s, i) => (
+              <button key={s.id} className={`nav-btn ${activeSection === i ? "active" : ""}`}
+                onClick={() => setActiveSection(i)}>
+                <span className="nav-icon">{s.icon}</span>
+                <span className="nav-text">{s.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="nav-group" style={{ borderTop: "1px solid #1a2f4a", paddingTop: 16 }}>
+            <div className="nav-label">SymX Internal</div>
+            {internalSections.map((s, i) => (
+              <button key={s.id}
+                className={`nav-btn ${activeSection === customerSections.length + i ? "active" : ""}`}
+                onClick={() => setActiveSection(customerSections.length + i)}>
+                <span className="nav-icon">{s.icon}</span>
+                <span className="nav-text">{s.label}</span>
+                {s.team && <span className="nav-team">{s.team}</span>}
+              </button>
+            ))}
+          </div>
+
+          <div className="sidebar-actions">
+            {!submitted ? (
+              <>
+                <button className="btn-submit" onClick={handleSubmit}>
+                  ⚡ Submit & Generate
+                </button>
+                <div className="submit-note">Triggers AI brief + Slack alert to team</div>
+                {saved && <button className="btn-clear" onClick={() => { clearState(); window.location.reload(); }}>Clear saved data</button>}
+              </>
+            ) : (
+              <div className={`slack-badge ${slackStatus}`}>
+                <div className="slack-icon">{slackStatus === "sent" ? "✅" : slackStatus === "error" ? "⚠️" : "⏳"}</div>
+                <div className="slack-text">
+                  {slackStatus === "sent" ? "Slack notified" : slackStatus === "error" ? "Slack config needed" : "Processing..."}
+                </div>
+              </div>
+            )}
+          </div>
+        </nav>
+
+        {/* Content */}
+        <main className="content">
+          {activeSection === 0  && <SectionCompany data={formData} set={set} />}
+          {activeSection === 1  && <SectionProducts products={products} toggle={toggleProduct} soldProducts={soldProducts} />}
+          {activeSection === 2  && <SectionStakeholders stakeholders={stakeholders} shAdd={shAdd} shSet={shSet} shDel={shDel} />}
+          {activeSection === 3  && <SectionFleet fleet={fleet} fleetAdd={fleetAdd} fleetSet={fleetSet} fleetDel={fleetDel} fleetDup={fleetDup} handleCSVImport={handleCSVImport} />}
+          {activeSection === 4  && <SectionConnectivity data={formData} set={set} mineType={formData.mine_type} />}
+          {activeSection === 5  && <SectionOperations data={formData} set={set} soldProducts={soldProducts} />}
+          {activeSection === 6  && <SectionIntegrations data={formData} set={set} />}
+          {activeSection === 7  && <SectionDocuments data={formData} set={set} />}
+          {activeSection === 8  && <SectionSymXPM data={formData} fleet={fleet} stakeholders={stakeholders} soldProducts={soldProducts} />}
+          {activeSection === 9  && <SectionSymXIoT data={formData} fleet={fleet} soldProducts={soldProducts} />}
+          {activeSection === 10 && <SectionSymXData data={formData} soldProducts={soldProducts} />}
+          {activeSection === 11 && <SectionIntelligence aiOutput={aiOutput} aiLoading={aiLoading} fleet={fleet} stakeholders={stakeholders} soldProducts={soldProducts} formData={formData} slackStatus={slackStatus} />}
+
+          <div className="nav-footer">
+            <button className="btn-ghost" onClick={() => setActiveSection(Math.max(0, activeSection - 1))} disabled={activeSection === 0}>← Previous</button>
+            {activeSection < SECTIONS.length - 1
+              ? <button className="btn-primary" onClick={() => setActiveSection(Math.min(SECTIONS.length - 1, activeSection + 1))}>Next →</button>
+              : !submitted && <button className="btn-submit" onClick={handleSubmit}>⚡ Submit & Generate Intelligence</button>
+            }
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION COMPONENTS ────────────────────────────────────────────────────────
+
+function SectionHeader({ icon, title, subtitle, tag }) {
+  const cls = { customer: "tag-customer", symx: "tag-symx", ai: "tag-ai" }[tag] || "";
+  return (
+    <div className="section-header">
+      <div className="sh-top">
+        <span className="sh-icon">{icon}</span>
+        <div>
+          <h2 className="sh-title">{title}</h2>
+          {tag && <span className={`tag ${cls}`}>{tag === "customer" ? "Customer" : tag === "symx" ? "SymX Internal" : "AI Generated"}</span>}
+        </div>
+      </div>
+      {subtitle && <p className="sh-sub">{subtitle}</p>}
+    </div>
+  );
+}
+
+function Field({ label, required, children, half }) {
+  return (
+    <div className={`field ${half ? "half" : ""}`}>
+      <label className="field-label">{label}{required && <span className="req">*</span>}</label>
+      {children}
+    </div>
+  );
+}
+
+function Inp({ value, onChange, placeholder, type = "text", ...rest }) {
+  return <input className="inp" type={type} value={value || ""} onChange={e => onChange(e.target.value)} placeholder={placeholder} {...rest} />;
+}
+
+function Sel({ value, onChange, options, placeholder = "Select..." }) {
+  return (
+    <select className="inp" value={value || ""} onChange={e => onChange(e.target.value)}>
+      <option value="">{placeholder}</option>
+      {options.map(o => typeof o === "string"
+        ? <option key={o} value={o}>{o}</option>
+        : <option key={o.value} value={o.value}>{o.label}</option>
+      )}
+    </select>
+  );
+}
+
+// ── SECTION: COMPANY ──────────────────────────────────────────────────────────
+function SectionCompany({ data, set }) {
+  return (
+    <div>
+      <SectionHeader icon="🏔️" title="Company & Site Information" tag="customer"
+        subtitle="Operational context that seeds every downstream configuration — timezone, unit of measure, mine type." />
+      <div className="card">
+        <div className="grid2">
+          <Field label="Company / Customer Name" required><Inp value={data.company_name} onChange={v => set("company_name", v)} placeholder="e.g. Agnico Eagle Mines Ltd." /></Field>
+          <Field label="Mine / Site Name" required><Inp value={data.site_name} onChange={v => set("site_name", v)} placeholder="e.g. LaRonde Complex" /></Field>
+          <Field label="Country" required><Inp value={data.country} onChange={v => set("country", v)} placeholder="e.g. Canada" /></Field>
+          <Field label="City / Region"><Inp value={data.city} onChange={v => set("city", v)} placeholder="e.g. Abitibi, Quebec" /></Field>
+          <Field label="Timezone" required><Inp value={data.timezone} onChange={v => set("timezone", v)} placeholder="e.g. America/Toronto" /></Field>
+          <Field label="Unit of Measure" required>
+            <Sel value={data.uom} onChange={v => set("uom", v)} options={["Metric (km, kPa, °C, tonnes)","Imperial (miles, PSI, °F, short tons)"]} />
+          </Field>
+          <Field label="Mine Type" required>
+            <Sel value={data.mine_type} onChange={v => set("mine_type", v)} options={["Open Pit","Underground","Both"]} />
+          </Field>
+          <Field label="Primary Commodity">
+            <Sel value={data.commodity} onChange={v => set("commodity", v)} options={["Gold","Copper","Nickel","Silver","Zinc","Iron Ore","Coal","Lithium","Cobalt","Phosphate","Other"]} />
+          </Field>
+          <Field label="Number of Shifts per Day">
+            <Sel value={data.shifts_per_day} onChange={v => set("shifts_per_day", v)} options={["1 shift","2 shifts (day/night)","3 shifts (rotating)"]} />
+          </Field>
+          <Field label="Shift Duration">
+            <Sel value={data.shift_hours} onChange={v => set("shift_hours", v)} options={["8 hours","10 hours","12 hours"]} />
+          </Field>
+        </div>
+        <div className="grid2" style={{ marginTop: 14 }}>
+          <Field label="Target Go-Live Date"><input className="inp" type="date" value={data.go_live_date || ""} onChange={e => set("go_live_date", e.target.value)} /></Field>
+          <Field label="SymX Implementation Lead"><Inp value={data.symx_lead} onChange={v => set("symx_lead", v)} placeholder="e.g. Amit Sharma" /></Field>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION: PRODUCTS ─────────────────────────────────────────────────────────
+function SectionProducts({ products, toggle, soldProducts }) {
+  return (
+    <div>
+      <SectionHeader icon="📦" title="Products Purchased" tag="customer"
+        subtitle="Select every SymX module in your agreement. This drives hardware scope, data pipeline configuration, and team task lists." />
+      <div className="product-grid">
+        {PRODUCTS.map(p => (
+          <div key={p.id} className={`product-card ${products[p.id] ? "selected" : ""}`} onClick={() => toggle(p.id)}>
+            <div className="pc-check">{products[p.id] ? "✓" : ""}</div>
+            <div className="pc-body">
+              <div className="pc-name">{p.label}</div>
+              <div className="pc-desc">{p.desc}</div>
+            </div>
+            <div className="pc-hw">{p.hw}</div>
+          </div>
+        ))}
+      </div>
+      {soldProducts.length > 0 && (
+        <div className="info-box">
+          <strong>Scope confirmed:</strong> {soldProducts.map(id => PRODUCTS.find(p => p.id === id)?.label).join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── SECTION: STAKEHOLDERS ─────────────────────────────────────────────────────
+function SectionStakeholders({ stakeholders, shAdd, shSet, shDel }) {
+  return (
+    <div>
+      <SectionHeader icon="👥" title="Stakeholder Directory" tag="customer"
+        subtitle="Everyone who will receive alerts, access dashboards, or be involved in training and go-live. Include your IT contact for firewall/network access." />
+      {stakeholders.map((sh, idx) => (
+        <div key={sh.id} className="card" style={{ marginBottom: 12 }}>
+          <div className="card-header-row">
+            <span className="card-num">Stakeholder {idx + 1}</span>
+            {stakeholders.length > 1 && <button className="btn-remove" onClick={() => shDel(sh.id)}>Remove</button>}
+          </div>
+          <div className="grid3">
+            <Field label="Full Name"><Inp value={sh.name} onChange={v => shSet(sh.id, "name", v)} placeholder="Jane Smith" /></Field>
+            <Field label="Role / Title">
+              <Sel value={sh.role} onChange={v => shSet(sh.id, "role", v)} options={[...STAKEHOLDER_ROLES, "Other"]} />
+            </Field>
+            <Field label="Email"><Inp type="email" value={sh.email} onChange={v => shSet(sh.id, "email", v)} placeholder="j.smith@mine.com" /></Field>
+            <Field label="Mobile / Phone"><Inp value={sh.phone} onChange={v => shSet(sh.id, "phone", v)} placeholder="+1-555-0100" /></Field>
+            <Field label="Platform Access Level">
+              <Sel value={sh.access} onChange={v => shSet(sh.id, "access", v)} options={[
+                { value: "admin", label: "Admin — full access" },
+                { value: "manager", label: "Manager — all dashboards, reports" },
+                { value: "supervisor", label: "Supervisor — live ops + alerts" },
+                { value: "maintenance", label: "Maintenance Lead — health + WO" },
+                { value: "operator", label: "Operator — inspect + in-cab" },
+                { value: "safety", label: "Safety Officer — inspect + speed" },
+                { value: "read_only", label: "Read-Only — reports only" },
+              ]} />
+            </Field>
+            <Field label="Preferred Alert Channel">
+              <Sel value={sh.alert_channel} onChange={v => shSet(sh.id, "alert_channel", v)} options={[
+                { value: "email", label: "Email" },
+                { value: "sms", label: "SMS" },
+                { value: "in_app", label: "In-App only" },
+                { value: "email_sms", label: "Email + SMS" },
+                { value: "all", label: "All channels" },
+              ]} />
+            </Field>
+          </div>
+        </div>
+      ))}
+      <button className="btn-add" onClick={shAdd}>+ Add Stakeholder</button>
+    </div>
+  );
+}
+
+// ── SECTION: FLEET (fixed — bulk import, duplicate, no WiFi password) ─────────
+function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSVImport }) {
+  const [mode, setMode] = useState("form"); // "form" | "csv"
+  const [csvText, setCsvText] = useState("");
+  const [csvError, setCsvError] = useState("");
+
+  const applyCSV = () => {
+    setCsvError("");
+    const lines = csvText.trim().split("\n");
+    if (lines.length < 2) { setCsvError("CSV must have a header row and at least one data row."); return; }
+    const headers = lines[0].split(",").map(h => h.trim().toLowerCase().replace(/[\s-]+/g,"_"));
+    const required = ["make", "model"];
+    const missing = required.filter(r => !headers.includes(r));
+    if (missing.length) { setCsvError(`Missing required columns: ${missing.join(", ")}`); return; }
+    handleCSVImport(csvText);
+    setMode("form");
+    setCsvText("");
+  };
+
+  const downloadTemplate = () => {
+    const blob = new Blob([FLEET_CSV_TEMPLATE], { type: "text/csv" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = "symx_fleet_template.csv"; a.click();
+  };
+
+  return (
+    <div>
+      <SectionHeader icon="🚛" title="Fleet & Vehicle Inventory" tag="customer"
+        subtitle="Every vehicle in scope. Asset ID must match your dispatch/AS400 system exactly — any mismatch corrupts all cycle data." />
+
+      <div className="toggle-bar">
+        <button className={`toggle-btn ${mode === "form" ? "active" : ""}`} onClick={() => setMode("form")}>One at a time</button>
+        <button className={`toggle-btn ${mode === "csv" ? "active" : ""}`} onClick={() => setMode("csv")}>Bulk CSV import</button>
+        <span className="fleet-count">{fleet.filter(v => v.make).length} vehicle{fleet.filter(v => v.make).length !== 1 ? "s" : ""} entered</span>
+      </div>
+
+      {mode === "csv" ? (
+        <div className="card">
+          <div className="csv-header">
+            <span style={{ color: "#94a3b8", fontSize: 13 }}>Paste your fleet CSV below, or <button className="link-btn" onClick={downloadTemplate}>download our template</button></span>
+          </div>
+          <div className="csv-hint">Required columns: <code>make, model</code> — Optional: <code>serial, asset_id, vehicle_type, year, protocol, payload_sensor, tpms</code></div>
+          <textarea className="inp csv-area" value={csvText} onChange={e => setCsvText(e.target.value)}
+            placeholder={FLEET_CSV_TEMPLATE} rows={10} />
+          {csvError && <div className="error-msg">{csvError}</div>}
+          <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+            <button className="btn-primary" onClick={applyCSV}>Import Fleet</button>
+            <button className="btn-ghost" onClick={() => setMode("form")}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {fleet.map((v, idx) => (
+            <div key={v.id} className="card vehicle-card">
+              <div className="card-header-row">
+                <span className="card-num">Vehicle {idx + 1}</span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn-micro" onClick={() => fleetDup(v.id)} title="Duplicate (same make/model, new IDs)">Duplicate</button>
+                  {fleet.length > 1 && <button className="btn-remove" onClick={() => fleetDel(v.id)}>Remove</button>}
+                </div>
+              </div>
+              <div className="grid3">
+                <Field label="OEM / Make" required><Inp value={v.make} onChange={val => fleetSet(v.id, "make", val)} placeholder="e.g. Caterpillar" /></Field>
+                <Field label="Model"><Inp value={v.model} onChange={val => fleetSet(v.id, "model", val)} placeholder="e.g. 793F" /></Field>
+                <Field label="Serial Number"><Inp value={v.serial} onChange={val => fleetSet(v.id, "serial", val)} placeholder="e.g. CAT793F-00123" /></Field>
+                <Field label="Asset / Unit ID (must match dispatch system)"><Inp value={v.asset_id} onChange={val => fleetSet(v.id, "asset_id", val)} placeholder="e.g. HT-047" /></Field>
+                <Field label="Vehicle Type"><Sel value={v.vehicle_type} onChange={val => fleetSet(v.id, "vehicle_type", val)} options={VEHICLE_TYPES} /></Field>
+                <Field label="Year"><Inp value={v.year} onChange={val => fleetSet(v.id, "year", val)} placeholder="e.g. 2019" /></Field>
+                <Field label="Telemetry Protocol"><Sel value={v.protocol} onChange={val => fleetSet(v.id, "protocol", val)} options={PROTOCOLS} placeholder="Select if known..." /></Field>
+                <Field label="Payload Sensor?">
+                  <Sel value={v.payload_sensor} onChange={val => fleetSet(v.id, "payload_sensor", val)} options={[{value:"yes_oem",label:"Yes — OEM system"},{value:"yes_third",label:"Yes — 3rd party"},{value:"no",label:"No"}]} />
+                </Field>
+                <Field label="Existing TPMS?">
+                  <Sel value={v.tpms} onChange={val => fleetSet(v.id, "tpms", val)} options={[{value:"yes",label:"Yes"},{value:"no",label:"No"}]} />
+                </Field>
+              </div>
+              <Field label="O&M Manual — paste document link (SymX AI will extract sensor & protocol list)">
+                <Inp value={v.manual_url} onChange={val => fleetSet(v.id, "manual_url", val)} placeholder="https://... or 'will email separately'" />
+              </Field>
+            </div>
+          ))}
+          <button className="btn-add" onClick={fleetAdd}>+ Add Vehicle</button>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── SECTION: CONNECTIVITY (WiFi password field removed) ───────────────────────
+function SectionConnectivity({ data, set, mineType }) {
+  const isUG = mineType === "Underground" || mineType === "Both";
+  return (
+    <div>
+      <SectionHeader icon="📡" title="Site Connectivity" tag="customer"
+        subtitle="SymX supports WiFi Mesh (HaLow 1km), LTE, BLE, and Satellite. Help us understand your current infrastructure so we plan the right stack before arriving on-site." />
+      <div className="card">
+        <div className="card-section-title">📶 Wi-Fi / Network</div>
+        <div className="grid2">
+          <Field label="Primary Wi-Fi SSID (name only — no password needed here)">
+            <Inp value={data.wifi_ssid} onChange={v => set("wifi_ssid", v)} placeholder="e.g. MINE_OPERATIONS_NET" />
+          </Field>
+          <Field label="Wi-Fi Security Protocol">
+            <Sel value={data.wifi_security} onChange={v => set("wifi_security", v)} options={["WPA2 Personal","WPA3","WPA2 Enterprise / 802.1X","Certificate-based","Open (no auth)","No existing Wi-Fi"]} />
+          </Field>
+          <Field label="Number of Access Points (approx.)">
+            <Inp value={data.ap_count} onChange={v => set("ap_count", v)} placeholder="e.g. 12" />
+          </Field>
+        </div>
+        <Field label="AP Coverage Zones (check all that apply)">
+          <div className="checkbox-group">
+            {["Loading Zone","Dump / Grizzly","Workshop / Maintenance","Main Haul Road","Fuel Bay","Portal / Adit","Underground Levels","Office / Control Room"].map(z => (
+              <label key={z} className="checkbox-label">
+                <input type="checkbox"
+                  checked={(data.ap_zones || []).includes(z)}
+                  onChange={e => { const cur = data.ap_zones || []; set("ap_zones", e.target.checked ? [...cur, z] : cur.filter(x => x !== z)); }} />
+                {z}
+              </label>
+            ))}
+          </div>
+        </Field>
+        <div className="info-box" style={{ marginTop: 12 }}>
+          <strong>🔐 Credentials:</strong> WiFi passwords and network credentials should be shared securely — your SymX implementation lead will request these via an encrypted channel before installation, not through this form.
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-section-title">🔥 Firewall & Ports</div>
+        <div className="grid2">
+          <Field label="HTTPS (443) outbound approved?">
+            <Sel value={data.port_443} onChange={v => set("port_443", v)} options={[{value:"yes",label:"Yes — approved"},{value:"pending",label:"Pending IT approval"},{value:"no",label:"No — blocked"},{value:"unknown",label:"Unknown — need to check"}]} />
+          </Field>
+          <Field label="MQTT (1883/8883) outbound approved?">
+            <Sel value={data.port_mqtt} onChange={v => set("port_mqtt", v)} options={[{value:"yes",label:"Yes — approved"},{value:"pending",label:"Pending IT approval"},{value:"no",label:"No — blocked"},{value:"unknown",label:"Unknown — need to check"}]} />
+          </Field>
+          <Field label="IT Contact Name"><Inp value={data.it_contact_name} onChange={v => set("it_contact_name", v)} placeholder="Network admin name" /></Field>
+          <Field label="IT Contact Email"><Inp type="email" value={data.it_contact_email} onChange={v => set("it_contact_email", v)} placeholder="it@mine.com" /></Field>
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-section-title">📱 Cellular / LTE</div>
+        <div className="grid2">
+          <Field label="LTE coverage on site?">
+            <Sel value={data.lte_coverage} onChange={v => set("lte_coverage", v)} options={["Full coverage (all zones)","Partial (surface only)","Minimal / spotty","No cellular on site"]} />
+          </Field>
+          <Field label="LTE Carrier / Provider"><Inp value={data.lte_carrier} onChange={v => set("lte_carrier", v)} placeholder="e.g. Rogers, Telstra, Claro" /></Field>
+        </div>
+        {isUG && (
+          <Field label="Underground: GPS-denied zones identified on ramp layout?">
+            <Sel value={data.ug_gps_denied} onChange={v => set("ug_gps_denied", v)} options={["Yes — zones marked on ramp map","Yes — identified but not yet mapped","Not yet assessed"]} />
+          </Field>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION: OPERATIONS ───────────────────────────────────────────────────────
+function SectionOperations({ data, set, soldProducts }) {
+  return (
+    <div>
+      <SectionHeader icon="⚙️" title="Operations & KPI Thresholds" tag="customer"
+        subtitle="These parameters seed the master algorithm and configure every alert, dashboard threshold, and productivity calculation." />
+      <div className="card">
+        <div className="card-section-title">🚦 Speed & Idling</div>
+        <div className="grid3">
+          <Field label="Max speed — loaded (km/h or mph)"><Inp value={data.speed_loaded} onChange={v => set("speed_loaded", v)} placeholder="e.g. 40" /></Field>
+          <Field label="Max speed — empty (km/h or mph)"><Inp value={data.speed_empty} onChange={v => set("speed_empty", v)} placeholder="e.g. 55" /></Field>
+          <Field label="Site-wide speed limit"><Inp value={data.speed_site} onChange={v => set("speed_site", v)} placeholder="e.g. 30" /></Field>
+          <Field label="Idling threshold (continuous minutes)"><Inp value={data.idle_threshold_min} onChange={v => set("idle_threshold_min", v)} placeholder="e.g. 15" /></Field>
+          <Field label="Idling RPM range"><Inp value={data.idle_rpm} onChange={v => set("idle_rpm", v)} placeholder="e.g. 600–900 RPM" /></Field>
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-section-title">⚖️ Payload & Trip</div>
+        <div className="grid2">
+          <Field label="Average payload per haul truck (tonnes)"><Inp value={data.avg_payload} onChange={v => set("avg_payload", v)} placeholder="e.g. 180" /></Field>
+          <Field label="Truck tare weight (tonnes)"><Inp value={data.tare_weight} onChange={v => set("tare_weight", v)} placeholder="e.g. 155" /></Field>
+          <Field label="Expected trips per truck per shift"><Inp value={data.trips_per_shift} onChange={v => set("trips_per_shift", v)} placeholder="e.g. 6" /></Field>
+          <Field label="Average haul cycle time (minutes)"><Inp value={data.cycle_time} onChange={v => set("cycle_time", v)} placeholder="e.g. 45" /></Field>
+          <Field label="Trucks per loader / excavator"><Inp value={data.trucks_per_loader} onChange={v => set("trucks_per_loader", v)} placeholder="e.g. 3" /></Field>
+        </div>
+        <Field label="How does your site define a 'productive' trip?">
+          <textarea className="inp" rows={2} value={data.productive_definition || ""} onChange={e => set("productive_definition", e.target.value)} placeholder="e.g. Loaded haul from loading point to primary crusher dump — excludes spotting and waiting time" />
+        </Field>
+      </div>
+      {soldProducts.includes("x_tires") && (
+        <div className="card">
+          <div className="card-section-title">🔧 Tyre Specs — X.Tires</div>
+          <div className="grid2">
+            <Field label="Primary haul truck tire make"><Inp value={data.tire_make} onChange={v => set("tire_make", v)} placeholder="e.g. Bridgestone, Michelin, Yokohama" /></Field>
+            <Field label="Tire size / spec"><Inp value={data.tire_size} onChange={v => set("tire_size", v)} placeholder="e.g. 40.00R57" /></Field>
+            <Field label="Cold inflation — front axle (PSI or kPa)"><Inp value={data.tire_pressure_front} onChange={v => set("tire_pressure_front", v)} placeholder="e.g. 90 PSI" /></Field>
+            <Field label="Cold inflation — rear axle (PSI or kPa)"><Inp value={data.tire_pressure_rear} onChange={v => set("tire_pressure_rear", v)} placeholder="e.g. 80 PSI" /></Field>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── SECTION: INTEGRATIONS ─────────────────────────────────────────────────────
+function SectionIntegrations({ data, set }) {
+  return (
+    <div>
+      <SectionHeader icon="🔗" title="Existing Systems & Integrations" tag="customer"
+        subtitle="SymX reads from and writes to your existing stack. Tell us what's in place — we'll build the bridges." />
+      <div className="card">
+        <div className="grid2">
+          <Field label="Fleet Management / Dispatch System (FMS)">
+            <Sel value={data.fms} onChange={v => set("fms", v)} options={["Caterpillar MineStar","Wenco","Modular Mining","Hexagon MineProtect","Manual Radio","None","Other"]} />
+          </Field>
+          <Field label="CMMS / Maintenance System">
+            <Sel value={data.cmms} onChange={v => set("cmms", v)} options={["SAP PM","IBM Maximo","Pronto","JDE","Oracle eAM","Infor EAM","Excel / Manual","None","Other"]} />
+          </Field>
+          <Field label="ERP System">
+            <Sel value={data.erp} onChange={v => set("erp", v)} options={["SAP S/4HANA","Oracle ERP","JDE","Infor","Custom","Excel / Manual","None","Other"]} />
+          </Field>
+          <Field label="Production System (AS400, Deswik, etc.)"><Inp value={data.production_system} onChange={v => set("production_system", v)} placeholder="e.g. AS400, Deswik, Surpac" /></Field>
+          <Field label="Fuel Management"><Inp value={data.fuel_system} onChange={v => set("fuel_system", v)} placeholder="e.g. WEX, OPW, manual" /></Field>
+          <Field label="Safety / Incident System"><Inp value={data.safety_system} onChange={v => set("safety_system", v)} placeholder="e.g. MyOSH, Intelex, Cority" /></Field>
+        </div>
+        <Field label="Any custom KPIs or report formats SymX should configure?">
+          <textarea className="inp" rows={2} value={data.custom_kpis || ""} onChange={e => set("custom_kpis", e.target.value)} placeholder="Describe any KPIs or report formats not in standard SymX products..." />
+        </Field>
+        <Field label="Does SymX need to send data to any external system?">
+          <textarea className="inp" rows={2} value={data.outbound_integrations || ""} onChange={e => set("outbound_integrations", e.target.value)} placeholder="e.g. Daily production summary → SAP BW via REST API" />
+        </Field>
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION: DOCUMENTS ────────────────────────────────────────────────────────
+function SectionDocuments({ data, set }) {
+  const docs = [
+    { key: "doc_fleet_list",   label: "Fleet List / Asset Register (Excel or CSV)", note: "Vehicle ID, make, model, serial" },
+    { key: "doc_site_map",     label: "Site Map / Mine Layout (PDF or CAD)",         note: "Geo-fenced zones, AP locations" },
+    { key: "doc_om_manuals",   label: "O&M Manuals — primary vehicle models (PDF)",  note: "AI extracts full sensor & protocol lists" },
+    { key: "doc_work_orders",  label: "Historical Work Orders — last 12 months",     note: "Required for X.Parts health model training" },
+    { key: "doc_contract",     label: "Contract / Purchase Order Reference",         note: "For billing milestone and go-live sign-off" },
+    { key: "doc_network_diagram", label: "Network / AP Diagram",                    note: "SSID, AP locations, coverage zones" },
+  ];
+  return (
+    <div>
+      <SectionHeader icon="📄" title="Documents & Manuals" tag="customer"
+        subtitle="Share links or confirm documents will be emailed. O&M manuals are read by Claude to extract the full sensor list and communication protocols for each machine." />
+      <div className="card">
+        <div className="ai-note">🤖 Claude reads O&M manuals and extracts sensor lists, CAN protocol maps, and maintenance intervals — automatically. Paste a link or confirm email delivery.</div>
+        {docs.map(d => (
+          <div key={d.key} className="doc-row">
+            <div className="doc-info">
+              <div className="doc-label">{d.label}</div>
+              <div className="doc-note">{d.note}</div>
+            </div>
+            <Inp value={data[d.key]} onChange={v => set(d.key, v)} placeholder="https://... or 'will email separately'" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION: SYMX PM (product-scoped tasks) ───────────────────────────────────
+function SectionSymXPM({ data, fleet, stakeholders, soldProducts }) {
+  const fleetCount = fleet.filter(v => v.make).length;
+  const hardStops = [
+    { item: "Wi-Fi SSID and AP coverage map confirmed by IT lead", ok: !!data.wifi_ssid },
+    { item: "Complete fleet list with asset IDs matching dispatch system", ok: fleetCount > 0 },
+    { item: "Site map with geo-fenced zones provided", ok: !!data.doc_site_map },
+    { item: "HTTPS (443) outbound confirmed open", ok: data.port_443 === "yes" },
+    { item: "Signed SOW / Purchase Order reference received", ok: !!data.doc_contract },
+    { item: "Named IT contact confirmed for firewall access", ok: !!data.it_contact_email },
+    { item: "Stakeholder directory complete (minimum: Operations + Maintenance + IT)", ok: stakeholders.filter(s => s.name).length >= 3 },
+  ];
+  return (
+    <div>
+      <SectionHeader icon="📋" title="PM & Installation — Amit" tag="symx"
+        subtitle="Auto-generated task list based on submitted customer data. Hard-stops must all be green before mobilisation." />
+      <div className="card danger-card">
+        <div className="card-section-title" style={{ color: "#f87171" }}>⛔ Hard-Stop Criteria — installation CANNOT proceed if any of these are missing</div>
+        {hardStops.map((h, i) => (
+          <div key={i} className={`hard-stop-row ${h.ok ? "ok" : "missing"}`}>
+            <div className="hs-icon">{h.ok ? "✓" : "!"}</div>
+            <span>{h.item}</span>
+          </div>
+        ))}
+      </div>
+      <div className="card">
+        <div className="card-section-title">📦 Hardware Scope (derived)</div>
+        <div className="scope-grid">
+          {soldProducts.includes("x_machines") && <div className="scope-card"><div className="scope-num">{fleetCount}</div><div className="scope-label">Symbot devices</div></div>}
+          {soldProducts.includes("x_tires") && <div className="scope-card"><div className="scope-num">{fleetCount * 6}</div><div className="scope-label">TPMS sensors (est. 6/truck)</div></div>}
+          {soldProducts.includes("x_dispatch") && data.mine_type === "Underground" && <div className="scope-card warning"><div className="scope-num">TBD</div><div className="scope-label">BLE beacons — qty after ramp review</div></div>}
+          {soldProducts.includes("x_inspect") && <div className="scope-card"><div className="scope-num">{stakeholders.filter(s => s.role?.toLowerCase().includes("operator")).length || "TBD"}</div><div className="scope-label">Mobile devices (operators)</div></div>}
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-section-title">🗓 Site Readiness Checklist</div>
+        {["Schedule site readiness call — CS lead, Impl. lead, customer IT, operations","Confirm installer PPE requirements and site induction / safety orientation","Arrange underground escort if applicable","Confirm vehicle availability schedule for installation week","Send hardware shipping confirmation with tracking","Confirm OEM electrical diagrams available for each truck make/model","Book installation mobilisation flight and accommodation","Named contacts confirmed: IT (firewall), Operations (access scheduling), Maintenance (vehicle access)"].map((t, i, arr) => (
+          <div key={i} className="checklist-row" style={{ borderBottom: i < arr.length - 1 ? "1px solid #1a2f4a" : "none" }}>
+            <input type="checkbox" className="check" />
+            <span>{t}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION: SYMX IOT (protocol-scoped) ───────────────────────────────────────
+function SectionSymXIoT({ data, fleet, soldProducts }) {
+  const protocols = [...new Set(fleet.filter(v => v.protocol).map(v => v.protocol))];
+  const hasUG = data.mine_type === "Underground" || data.mine_type === "Both";
+
+  // Only show tasks relevant to sold products
+  const tasks = [
+    { task: "Verify latest firmware version on all Symbot devices before site deployment", products: ["x_machines","x_tires","x_dispatch"] },
+    { task: "Configure CAN/J1939 parameters per vehicle make/model: RPM, speed, fuel, coolant, oil pressure, engine hours, DTCs", products: ["x_machines"] },
+    { task: "Send test MQTT V2 Symbot message to sensors/{customer_code}/symbotTest — verify in S3 raw bucket", products: ["x_machines"] },
+    { task: "Verify ingestdecodefanout Lambda ran successfully for test message", products: ["x_machines"] },
+    { task: "Whitelist Symbot MAC addresses with customer IT if required by network policy", products: ["x_machines","x_tires"] },
+    { task: "Update TPMS sensor firmware and set baseline pressure thresholds per tire spec", products: ["x_tires"] },
+    { task: "Install BLE beacons at all underground intersections, loading/dumping points, ramps, parking bays", products: ["x_dispatch"], condition: hasUG },
+    { task: "Verify GPS lock at all surface mine zones and haul roads", products: ["x_dispatch"], condition: !hasUG || data.mine_type === "Both" },
+    { task: "Confirm HTTPS (443) and MQTT outbound ports open — run port test from device on-site", products: ["x_machines","x_tires","x_dispatch"] },
+    { task: "Test data latency: device → dashboard. Target: <2 min lag on live dashboard", products: ["x_machines"] },
+    { task: "Validate Wi-Fi AP coverage at all key sync points: loading, dump, workshop, haul road, fuel bay", products: ["x_machines","x_tires","x_dispatch","x_inspect"] },
+    { task: "Confirm X.Inspect app installed on all operator mobile devices — verify version", products: ["x_inspect"] },
+    { task: "Test photo capture and upload from mine site environment on all operator devices", products: ["x_inspect"] },
+  ].filter(t => {
+    if (t.condition === false) return false;
+    return t.products.some(p => soldProducts.includes(p));
+  });
+
+  return (
+    <div>
+      <SectionHeader icon="🔌" title="IoT, Firmware & Connectivity — Amit + Ajaypal" tag="symx"
+        subtitle="Hardware configuration, firmware validation, and connectivity verification — scoped to purchased products only." />
+      {protocols.length > 0 && (
+        <div className="card purple-card">
+          <div className="card-section-title" style={{ color: "#c084fc" }}>🔬 Detected Protocols — from fleet submission</div>
+          <div className="tag-row">
+            {protocols.map(p => <span key={p} className="tag tag-ai">{PROTOCOLS.find(x => x.value === p)?.label || p}</span>)}
+          </div>
+          <div style={{ marginTop: 10, fontSize: 12, color: "#64748b" }}>
+            Ajay to configure CAN decoders for each detected protocol. OEM Proprietary CAN may require manufacturer documentation or a reverse-engineering pass before installation.
+          </div>
+        </div>
+      )}
+      <div className="card">
+        <div className="card-section-title">✅ Task Checklist</div>
+        {tasks.map((t, i) => (
+          <div key={i} className="checklist-row" style={{ borderBottom: i < tasks.length - 1 ? "1px solid #1a2f4a" : "none" }}>
+            <input type="checkbox" className="check" />
+            <span>{t.task}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── SECTION: SYMX DATA (product-scoped) ───────────────────────────────────────
+function SectionSymXData({ data, soldProducts }) {
+  const dataTasks = [
+    { task: "Add customer short code to config/deployment/deployment-prod.json — raise Terraform IAC PR", products: null },
+    { task: "Add customer to airflow/dags/common/customer_list.py — raise PR, review all config parameters", products: null },
+    { task: "Redeploy app-db sync Lambda TWICE: (1) dev; (2) prod with release — merge auto-generated deployment PR", products: null },
+    { task: "Manually trigger DTC job and other DAGs if stuck on first run after customer add", products: null },
+    { task: "Create new customer account in 4Sight — enable ONLY purchased modules", products: null },
+    { task: "Create user accounts for all stakeholders — set correct roles per persona", products: null },
+    { task: "Add customer to master_algo/config.py — configure all site parameters", products: ["x_machines"] },
+    { task: "Update curated.kpi_thresholds in Athena: over-speed, idling, productivity, payload thresholds", products: ["x_machines"] },
+    { task: "Input geo-fenced zone coordinates: dump (primary/secondary/waste), loading, waiting, parking", products: ["x_machines","x_dispatch"] },
+    { task: "Configure speed limits per road stretch for accurate over-speed detection", products: ["x_machines"] },
+    { task: "Map all sensor tags to standard SymX schema per vehicle model — validate speed, RPM, engine hours, fuel, coolant, oil pressure", products: ["x_machines"] },
+    { task: "Configure work order data feed (API or manual upload) — map customer WO fields to X.Parts schema", products: ["x_parts"] },
+    { task: "Set per-tire pressure thresholds (warning/critical) and temperature thresholds per tire spec", products: ["x_tires"] },
+    { task: "Build custom pre-shift inspection checklist from customer requirements collected in Prerequisites", products: ["x_inspect"] },
+    { task: "Configure dispatch zones (loading, dumping, haul routes, parking) in X.Dispatch", products: ["x_dispatch"] },
+    { task: "Trigger autorulecreation Lambda (dev + prod) to create standard alert rules", products: null },
+    { task: "Create report schedules in Terraform IaC — set correct delivery time per shift schedule", products: null },
+  ].filter(t => !t.products || t.products.some(p => soldProducts.includes(p)));
+
+  const validationTasks = [
+    { label: "X.Machines", task: "Confirm telemetry KPIs (speed, RPM, engine hours, idling, trips) flowing — cross-check ground truth", product: "x_machines" },
+    { label: "X.Parts",    task: "Work orders visible, health scores generating for all assets, DTCs captured", product: "x_parts" },
+    { label: "X.Tires",    task: "All TPMS sensors reporting, pressure cross-checked with handheld gauge (±2 PSI), tire life predictions visible", product: "x_tires" },
+    { label: "X.Inspect",  task: "Test inspection records and photos visible in dashboard", product: "x_inspect" },
+    { label: "X.Dispatch", task: "Live truck positions correct, trip records complete, zone assignments accurate", product: "x_dispatch" },
+  ].filter(t => soldProducts.includes(t.product));
+
+  return (
+    <div>
+      <SectionHeader icon="🧱" title="Data Engineering & Pipelines — Mayank" tag="symx"
+        subtitle="Platform configuration, master algorithm setup, and X.Radar validation — scoped to purchased products only." />
+      <div className="card">
+        <div className="card-section-title">🚀 Configuration Tasks ({dataTasks.length} items)</div>
+        {dataTasks.map((t, i) => (
+          <div key={i} className="checklist-row" style={{ borderBottom: i < dataTasks.length - 1 ? "1px solid #1a2f4a" : "none" }}>
+            <input type="checkbox" className="check" />
+            <span className="mono-task">{t.task}</span>
+          </div>
+        ))}
+      </div>
+      {validationTasks.length > 0 && (
+        <div className="card">
+          <div className="card-section-title">🔬 X.Radar Validation Sign-Off</div>
+          {validationTasks.map((t, i) => (
+            <div key={i} className="checklist-row" style={{ borderBottom: i < validationTasks.length - 1 ? "1px solid #1a2f4a" : "none" }}>
+              <input type="checkbox" className="check" />
+              <span><strong style={{ color: "#60a5fa" }}>{t.label}:</strong> {t.task}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── SECTION: INTELLIGENCE ─────────────────────────────────────────────────────
+function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldProducts, formData, slackStatus }) {
+  if (aiLoading) return (
+    <div className="ai-loading">
+      <div className="ai-spinner">🧠</div>
+      <h2>Generating Customer Intelligence Brief</h2>
+      <p>Claude is parsing fleet data, mapping stakeholders, detecting protocols, and assigning tasks...</p>
+      <div className="loading-steps">
+        {["Reading fleet for CAN/J1939 protocol detection...","Mapping stakeholder org chart...","Assessing connectivity requirements...","Scoping team tasks to purchased products only...","Calculating ROI projection..."].map((m, i) => (
+          <div key={i} className="loading-step" style={{ animationDelay: `${i * 0.5}s` }}>{m}</div>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (!aiOutput) return (
+    <div className="ai-empty">
+      <div style={{ fontSize: 48 }}>🧠</div>
+      <h3>Submit the form to generate the AI Intelligence Brief</h3>
+      <p>Complete the customer sections, then click "Submit & Generate Intelligence"</p>
+    </div>
+  );
+
+  if (aiOutput.error) return <div className="card" style={{ color: "#f87171" }}>{aiOutput.message}</div>;
+
+  return (
+    <div>
+      <SectionHeader icon="🧠" title="AI Customer Intelligence Brief" tag="ai"
+        subtitle={`Auto-generated for ${formData.company_name || "this customer"} — ${new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`} />
+
+      <div className={`slack-status-card ${slackStatus}`}>
+        <span>{slackStatus === "sent" ? "✅ Slack notification sent to #onboarding-alerts — Amit, Ajay, and Mayank notified." : slackStatus === "error" ? "⚠️ Slack webhook not configured — set VITE_SLACK_WEBHOOK_URL in .env to enable." : "⏳ Sending Slack notification..."}</span>
+      </div>
+
+      {aiOutput.customer_summary && (
+        <div className="card">
+          <div className="card-section-title">📋 Executive Summary</div>
+          <p style={{ fontSize: 14, color: "#94a3b8", lineHeight: 1.7 }}>{aiOutput.customer_summary}</p>
+          {aiOutput.roi_projection && <div className="roi-box"><div className="roi-label">ROI Projection</div><div className="roi-text">{aiOutput.roi_projection}</div></div>}
+        </div>
+      )}
+
+      {aiOutput.org_chart?.length > 0 && (
+        <div className="card">
+          <div className="card-section-title">👥 Customer Org Chart</div>
+          <div className="org-grid">
+            {aiOutput.org_chart.map((p, i) => (
+              <div key={i} className="org-card">
+                <div className="org-name">{p.name || stakeholders[i]?.name || "TBD"}</div>
+                <div className="org-role">{p.role}</div>
+                <div className="org-dept">{p.department}</div>
+              </div>
+            ))}
+          </div>
+          {aiOutput.missing_roles?.length > 0 && (
+            <div className="warning-box" style={{ marginTop: 12 }}>
+              <strong>⚠️ Missing roles — critical for go-live:</strong> {aiOutput.missing_roles.join(", ")}
+            </div>
+          )}
+        </div>
+      )}
+
+      {aiOutput.sensor_protocol_analysis && (
+        <div className="card">
+          <div className="card-section-title">🔬 Sensor & Protocol Analysis</div>
+          <div className="grid2">
+            <div>
+              <div className="field-label">Detected Protocols</div>
+              <div className="tag-row">{(aiOutput.sensor_protocol_analysis.detected_protocols || []).map(p => <span key={p} className="tag tag-ai">{p}</span>)}</div>
+            </div>
+            <div>
+              <div className="field-label">Integration Complexity</div>
+              <span className={`complexity-badge ${(aiOutput.sensor_protocol_analysis.integration_complexity || "").toLowerCase()}`}>{aiOutput.sensor_protocol_analysis.integration_complexity}</span>
+            </div>
+          </div>
+          {aiOutput.sensor_protocol_analysis.notes && <p style={{ marginTop: 12, fontSize: 12, color: "#64748b", fontStyle: "italic" }}>{aiOutput.sensor_protocol_analysis.notes}</p>}
+        </div>
+      )}
+
+      {aiOutput.connectivity_assessment && (
+        <div className="card">
+          <div className="card-section-title">📡 Connectivity Recommendation</div>
+          <div className="rec-box">{aiOutput.connectivity_assessment.recommended_solution}</div>
+          {aiOutput.connectivity_assessment.ap_placement_recommendation && <p style={{ fontSize: 13, color: "#94a3b8", marginTop: 10 }}>{aiOutput.connectivity_assessment.ap_placement_recommendation}</p>}
+        </div>
+      )}
+
+      {aiOutput.team_assignments && (
+        <div className="card">
+          <div className="card-section-title">⚡ Team Task Assignments (product-scoped)</div>
+          {[
+            { key: "amit_pm", name: "Amit", role: "PM & Coordination", color: "#60a5fa" },
+            { key: "ajay_iot", name: "Ajaypal Sandhu", role: "IoT & Firmware", color: "#c084fc" },
+            { key: "mayank_data", name: "Mayank Mahajan", role: "Data Engineering", color: "#34d399" },
+          ].map(t => (
+            <div key={t.key} className="team-block">
+              <div className="team-header">
+                <div className="team-avatar" style={{ background: `${t.color}22`, border: `1px solid ${t.color}44`, color: t.color }}>{t.name[0]}</div>
+                <div>
+                  <div className="team-name" style={{ color: t.color }}>{t.name}</div>
+                  <div className="team-role">{t.role}</div>
+                </div>
+              </div>
+              {(aiOutput.team_assignments[t.key] || []).map((task, i) => (
+                <div key={i} className="checklist-row small" style={{ borderBottom: "1px solid #1a2f4a" }}>
+                  <input type="checkbox" className="check" />
+                  <span>{task}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {aiOutput.risk_flags?.length > 0 && (
+        <div className="card">
+          <div className="card-section-title">⚠️ Risk Flags</div>
+          {aiOutput.risk_flags.map((r, i) => (
+            <div key={i} className={`risk-card ${(r.severity || "").toLowerCase()}`}>
+              <div className="risk-header">
+                <span className={`risk-sev ${(r.severity || "").toLowerCase()}`}>{r.severity}</span>
+                <span className="risk-risk">{r.risk}</span>
+              </div>
+              <div className="risk-mit">→ {r.mitigation}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {aiOutput.estimated_timeline && (
+        <div className="card">
+          <div className="card-section-title">🗓 Estimated Timeline</div>
+          <div className="timeline-grid">
+            {Object.entries(aiOutput.estimated_timeline).map(([k, v]) => (
+              <div key={k} className="timeline-card">
+                <div className="timeline-key">{k.replace(/_/g, " ")}</div>
+                <div className="timeline-val">{v}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── STYLES ────────────────────────────────────────────────────────────────────
+const STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Space+Grotesk:wght@500;600;700&display=swap');
+  *{box-sizing:border-box;margin:0;padding:0}
+  :root{--bg:#0a0f1a;--bg2:#07101d;--bg3:#0d1526;--border:#1a2f4a;--border2:#1e3a5f;--text:#e8edf5;--text2:#94a3b8;--text3:#64748b;--text4:#4a6080;--accent:#3b82f6;--accent2:#2563eb;--green:#34d399;--purple:#c084fc;--yellow:#fbbf24;--red:#f87171}
+  body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+  ::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:var(--bg)}::-webkit-scrollbar-thumb{background:#1e4a8a;border-radius:2px}
+  .app{display:flex;flex-direction:column;height:100vh;overflow:hidden}
+  .header{background:linear-gradient(135deg,#050c18,#0a1628);border-bottom:1px solid var(--border);padding:12px 24px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;z-index:10}
+  .header-left{display:flex;align-items:center;gap:14px}
+  .logo{width:34px;height:34px;background:linear-gradient(135deg,#1d4ed8,#7c3aed);border-radius:8px;display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:white}
+  .logo-name{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px}
+  .logo-sub{font-size:11px;color:var(--text4)}
+  .header-right{display:flex;align-items:center;gap:12px}
+  .save-badge{font-size:11px;color:var(--green);background:#0c2a1c;border:1px solid #1a4a30;border-radius:12px;padding:3px 10px}
+  .progress-badge{background:var(--bg3);border:1px solid var(--border2);border-radius:16px;padding:4px 12px;font-size:12px;font-weight:600;color:var(--accent)}
+  .layout{display:flex;flex:1;overflow:hidden}
+  .sidebar{width:248px;background:var(--bg2);border-right:1px solid var(--border);padding:14px;overflow-y:auto;flex-shrink:0;display:flex;flex-direction:column;gap:0}
+  .nav-group{margin-bottom:16px}
+  .nav-label{font-size:10px;font-weight:700;color:#334155;text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px;padding-left:12px}
+  .nav-btn{background:transparent;border:none;text-align:left;cursor:pointer;padding:8px 12px;border-radius:7px;transition:all .15s;width:100%;font-family:inherit;display:flex;align-items:center;gap:8px;color:var(--text3);font-size:12px;position:relative}
+  .nav-btn.active{background:#0d1f3c;border:1px solid #1e4a8a;color:#93c5fd;font-weight:600}
+  .nav-btn:hover:not(.active){background:var(--bg3)}
+  .nav-icon{font-size:13px;flex-shrink:0}
+  .nav-text{flex:1}
+  .nav-team{font-size:9px;color:var(--text4);white-space:nowrap}
+  .sidebar-actions{margin-top:auto;padding:12px 4px 0}
+  .btn-submit{background:linear-gradient(135deg,#1d4ed8,#2563eb);color:white;border:none;border-radius:8px;padding:11px 20px;font-size:13px;font-weight:600;cursor:pointer;width:100%;font-family:inherit;transition:all .2s}
+  .btn-submit:hover{background:linear-gradient(135deg,#2563eb,#3b82f6);transform:translateY(-1px)}
+  .submit-note{font-size:10px;color:#334155;text-align:center;margin-top:6px}
+  .btn-clear{background:transparent;border:none;font-size:10px;color:#334155;cursor:pointer;margin-top:8px;width:100%;text-align:center;font-family:inherit}
+  .btn-clear:hover{color:var(--text3)}
+  .slack-badge{background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;align-items:center;gap:10px;margin-top:12px}
+  .slack-badge.sent{border-color:#1a4a30;background:#0c2a1c}
+  .slack-badge.error{border-color:#3a1a1a;background:#1a0a0a}
+  .slack-icon{font-size:18px}
+  .slack-text{font-size:11px;color:var(--text3);line-height:1.4}
+  .content{flex:1;overflow-y:auto;padding:24px 32px}
+  .section-header{margin-bottom:22px}
+  .sh-top{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+  .sh-icon{font-size:26px}
+  .sh-title{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700}
+  .sh-sub{color:var(--text3);font-size:13px;line-height:1.6;margin-left:38px}
+  .tag{display:inline-block;padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600;margin-top:4px}
+  .tag-customer{background:#0c2340;color:#60a5fa;border:1px solid #1e4a8a}
+  .tag-symx{background:#0c3020;color:var(--green);border:1px solid #1a4a30}
+  .tag-ai{background:#2d1a4a;color:var(--purple);border:1px solid #4a2a6a}
+  .card{background:var(--bg3);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:14px}
+  .card-header-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .card-num{font-size:12px;font-weight:700;color:#60a5fa}
+  .card-section-title{font-size:12px;font-weight:700;color:#60a5fa;margin-bottom:14px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:13px}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:13px}
+  @media(max-width:900px){.grid3{grid-template-columns:1fr 1fr}}
+  @media(max-width:640px){.grid2,.grid3{grid-template-columns:1fr}}
+  .field{margin-bottom:2px}
+  .field-label,.label{font-size:11px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px;display:block}
+  .req{color:var(--red);margin-left:3px}
+  .inp{background:var(--bg2);border:1px solid var(--border);border-radius:7px;color:var(--text);padding:9px 12px;width:100%;font-size:13px;transition:border-color .15s;font-family:inherit}
+  .inp:focus{outline:none;border-color:var(--accent)}
+  .inp::placeholder{color:var(--text4)}
+  select.inp option{background:var(--bg2)}
+  textarea.inp{resize:vertical;min-height:60px}
+  .btn-primary{background:linear-gradient(135deg,#1d4ed8,#2563eb);color:white;border:none;border-radius:7px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s}
+  .btn-primary:hover{transform:translateY(-1px)}
+  .btn-ghost{background:transparent;color:var(--text3);border:1px solid var(--border);border-radius:7px;padding:9px 16px;font-size:13px;cursor:pointer;font-family:inherit;transition:all .15s}
+  .btn-ghost:hover{border-color:var(--accent);color:var(--text)}
+  .btn-ghost:disabled{opacity:.3;cursor:not-allowed}
+  .btn-remove{background:transparent;border:1px solid #3a1a1a;border-radius:5px;color:#f87171;font-size:11px;padding:3px 8px;cursor:pointer;font-family:inherit}
+  .btn-remove:hover{background:#1a0a0a}
+  .btn-add{background:transparent;border:1px dashed var(--border2);border-radius:8px;color:var(--text3);font-size:13px;padding:12px;width:100%;cursor:pointer;font-family:inherit;transition:all .15s;margin-top:4px}
+  .btn-add:hover{border-color:var(--accent);color:var(--text)}
+  .btn-micro{background:var(--bg2);border:1px solid var(--border);border-radius:5px;color:var(--text3);font-size:11px;padding:3px 8px;cursor:pointer;font-family:inherit}
+  .btn-micro:hover{border-color:var(--accent);color:var(--text)}
+  .link-btn{background:none;border:none;color:var(--accent);cursor:pointer;font-family:inherit;font-size:13px;text-decoration:underline;padding:0}
+  .nav-footer{display:flex;justify-content:space-between;margin-top:28px;padding-top:18px;border-top:1px solid var(--border)}
+  .product-grid{display:flex;flex-direction:column;gap:9px;margin-bottom:14px}
+  .product-card{background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:13px 16px;cursor:pointer;display:flex;align-items:center;gap:13px;transition:all .15s}
+  .product-card.selected{border-color:#2563eb;background:#0d1f3c}
+  .product-card:hover{border-color:var(--border2)}
+  .pc-check{width:20px;height:20px;border-radius:4px;border:2px solid #334155;background:transparent;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;color:white}
+  .product-card.selected .pc-check{background:#2563eb;border-color:#2563eb}
+  .pc-body{flex:1}
+  .pc-name{font-family:'Space Grotesk',sans-serif;font-size:14px;font-weight:700;color:var(--text2)}
+  .product-card.selected .pc-name{color:#93c5fd}
+  .pc-desc{font-size:12px;color:var(--text4);margin-top:2px}
+  .pc-hw{font-size:11px;color:#334155;text-align:right;max-width:160px;line-height:1.4}
+  .info-box{background:#0c1f35;border:1px solid var(--border2);border-radius:8px;padding:10px 14px;font-size:12px;color:#60a5fa}
+  .warning-box{background:#1a1200;border:1px solid #4a3a00;border-radius:8px;padding:10px 14px;font-size:12px;color:var(--yellow)}
+  .checkbox-group{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
+  .checkbox-label{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);cursor:pointer}
+  .toggle-bar{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+  .toggle-btn{background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:12px;color:var(--text3);cursor:pointer;font-family:inherit;transition:all .15s}
+  .toggle-btn.active{border-color:var(--accent);color:var(--accent);background:#0c1f35}
+  .fleet-count{font-size:12px;color:var(--text4);margin-left:auto}
+  .csv-hint{font-size:11px;color:var(--text4);margin-bottom:8px}
+  .csv-area{font-family:monospace;font-size:12px}
+  .error-msg{color:var(--red);font-size:12px;margin-top:6px}
+  .vehicle-card{}
+  .doc-row{display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--border)}
+  .doc-row:last-child{border-bottom:none}
+  .doc-info{min-width:260px}
+  .doc-label{font-size:13px;color:var(--text);font-weight:500}
+  .doc-note{font-size:11px;color:var(--text4);margin-top:2px}
+  .ai-note{background:#2d1a4a;border:1px solid #4a2a6a;border-radius:8px;padding:10px 14px;font-size:12px;color:var(--purple);margin-bottom:14px}
+  .danger-card{border-color:#3a1a1a}
+  .hard-stop-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+  .hard-stop-row:last-child{border-bottom:none}
+  .hard-stop-row.ok .hs-icon{background:#15803d;color:white}
+  .hard-stop-row.missing .hs-icon{background:#7f1d1d;color:white}
+  .hard-stop-row.ok span{color:#86efac}
+  .hard-stop-row.missing span{color:#fca5a5}
+  .hs-icon{width:22px;height:22px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0}
+  .scope-grid{display:flex;flex-wrap:wrap;gap:12px;margin-top:4px}
+  .scope-card{padding:14px 18px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;min-width:140px}
+  .scope-card.warning{border-color:#4a3a00}
+  .scope-num{font-size:28px;font-weight:700;font-family:'Space Grotesk',sans-serif;color:#93c5fd}
+  .scope-label{font-size:11px;color:var(--text4);margin-top:4px}
+  .checklist-row{display:flex;align-items:flex-start;gap:10px;padding:8px 0;font-size:13px;color:var(--text2)}
+  .checklist-row.small{font-size:12px}
+  .check{margin-top:2px;flex-shrink:0;accent-color:var(--accent)}
+  .mono-task{font-size:12px;color:var(--text3);font-family:monospace}
+  .purple-card{border-color:#4a2a6a;background:#1a0d2a}
+  .tag-row{display:flex;flex-wrap:wrap;gap:8px}
+  .ai-loading{text-align:center;padding:60px 20px}
+  .ai-spinner{font-size:48px;margin-bottom:16px;animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+  .ai-loading h2{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;margin-bottom:8px}
+  .ai-loading p{color:var(--text3);font-size:13px;margin-bottom:28px}
+  .loading-steps{display:flex;flex-direction:column;gap:8px;max-width:380px;margin:0 auto}
+  .loading-step{background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:9px 13px;font-size:12px;color:var(--text4);animation:pulse 2s infinite}
+  .ai-empty{text-align:center;padding:60px 20px}
+  .ai-empty h3{font-family:'Space Grotesk',sans-serif;font-size:18px;color:var(--text3);margin:12px 0 8px}
+  .ai-empty p{font-size:13px;color:#334155}
+  .slack-status-card{border-radius:8px;padding:11px 14px;margin-bottom:14px;font-size:12px;font-weight:500}
+  .slack-status-card.sent{background:#0c2a1c;border:1px solid #1a4a30;color:var(--green)}
+  .slack-status-card.error{background:#1a0d0d;border:1px solid #3a1a1a;color:var(--yellow)}
+  .slack-status-card.sending{background:var(--bg3);border:1px solid var(--border);color:var(--text3)}
+  .roi-box{background:#0c2340;border:1px solid #1e4a8a;border-radius:8px;padding:12px 14px;margin-top:14px}
+  .roi-label{font-size:10px;font-weight:700;color:#60a5fa;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}
+  .roi-text{font-size:14px;color:#93c5fd}
+  .org-grid{display:flex;flex-wrap:wrap;gap:10px}
+  .org-card{padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;min-width:170px}
+  .org-name{font-size:13px;font-weight:600;color:var(--text)}
+  .org-role{font-size:11px;color:#60a5fa;margin-top:3px}
+  .org-dept{font-size:10px;color:#334155;margin-top:3px}
+  .complexity-badge{font-size:15px;font-weight:700}
+  .complexity-badge.high{color:var(--red)}
+  .complexity-badge.medium{color:var(--yellow)}
+  .complexity-badge.low{color:var(--green)}
+  .rec-box{background:#0d1f3c;border:1px solid #1e4a8a;border-radius:8px;padding:12px 16px;font-size:16px;font-weight:700;color:#93c5fd;font-family:'Space Grotesk',sans-serif}
+  .team-block{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:12px}
+  .team-header{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .team-avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex-shrink:0}
+  .team-name{font-size:13px;font-weight:700}
+  .team-role{font-size:11px;color:var(--text4)}
+  .risk-card{padding:10px 14px;background:#1a0a0a;border:1px solid #3a1a1a;border-radius:8px;margin-bottom:8px}
+  .risk-header{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  .risk-sev{font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px}
+  .risk-sev.high{background:#3a0a0a;color:var(--red)}
+  .risk-sev.medium{background:#3a2a00;color:var(--yellow)}
+  .risk-sev.low{background:#0a2a10;color:var(--green)}
+  .risk-risk{font-size:13px;color:var(--text);font-weight:500}
+  .risk-mit{font-size:12px;color:var(--text4)}
+  .timeline-grid{display:flex;flex-wrap:wrap;gap:10px}
+  .timeline-card{padding:10px 16px;background:var(--bg2);border:1px solid var(--border);border-radius:8px}
+  .timeline-key{font-size:10px;color:var(--text4);text-transform:uppercase;letter-spacing:.05em}
+  .timeline-val{font-size:14px;font-weight:700;color:#93c5fd;margin-top:4px;font-family:'Space Grotesk',sans-serif}
+`;
