@@ -133,6 +133,13 @@ export default function App() {
     setActiveSection(11);
     setAiLoading(true);
     topRef.current?.scrollIntoView({ behavior: "smooth" });
+    // Fire missing data alerts to Amit if critical gaps exist
+    const missing = [];
+    if (fleet.filter(v => v.make && v.model).length === 0) missing.push("Fleet list — make, model, and asset ID for all vehicles in scope");
+    if (stakeholders.filter(s => s.name && s.role).length < 2) missing.push("Stakeholder directory — minimum: Operations lead, Maintenance lead, IT contact");
+    if (!formData.wifi_ssid && !formData.lte_coverage) missing.push("Site connectivity — WiFi SSID or LTE coverage details needed");
+    if (!formData.doc_om_manuals) missing.push("O&M manuals — required for sensor and protocol mapping");
+    if (missing.length > 0) sendMissingDataAlert(missing);
     await generateBrief();
   };
 
@@ -255,6 +262,68 @@ Respond with ONLY valid JSON. No markdown.`;
   const customerSections = SECTIONS.filter(s => s.owner === "customer");
   const internalSections = SECTIONS.filter(s => s.owner !== "customer");
 
+  // ── SECTION FILL-RATE SCORING ─────────────────────────────────────────────
+  const sectionScores = {
+    company: (() => {
+      const fields = ["company_name","site_name","country","mine_type","commodity","timezone","uom","shifts_per_day","shift_hours"];
+      const filled = fields.filter(f => formData[f]).length;
+      return Math.round((filled / fields.length) * 100);
+    })(),
+    products: soldProducts.length > 0 ? 100 : 0,
+    stakeholders: (() => {
+      const named = stakeholders.filter(s => s.name && s.role && s.email);
+      return named.length >= 3 ? 100 : named.length === 2 ? 70 : named.length === 1 ? 40 : 0;
+    })(),
+    fleet: (() => {
+      const valid = fleet.filter(v => v.make && v.model);
+      return valid.length > 0 ? Math.min(100, 30 + valid.length * 10) : 0;
+    })(),
+    connectivity: (() => {
+      const fields = ["wifi_ssid","wifi_security","port_443","lte_coverage"];
+      return Math.round((fields.filter(f => formData[f]).length / fields.length) * 100);
+    })(),
+    operations: (() => {
+      const fields = ["speed_loaded","speed_site","idle_threshold_min","avg_payload","cycle_time"];
+      return Math.round((fields.filter(f => formData[f]).length / fields.length) * 100);
+    })(),
+    integrations: (() => {
+      const fields = ["fms","cmms","erp"];
+      return Math.round((fields.filter(f => formData[f]).length / fields.length) * 100);
+    })(),
+    documents: (() => {
+      const fields = ["doc_fleet_list","doc_site_map","doc_om_manuals","doc_contract"];
+      return Math.round((fields.filter(f => formData[f]).length / fields.length) * 100);
+    })(),
+  };
+
+  // Critical sections that must be complete for go-live
+  const criticalSections = {
+    fleet: fleet.filter(v => v.make && v.model).length === 0,
+    stakeholders: stakeholders.filter(s => s.name && s.role).length < 2,
+    connectivity: !formData.wifi_ssid && !formData.lte_coverage,
+  };
+  const hasCriticalGaps = Object.values(criticalSections).some(Boolean);
+
+  // ── SLACK MISSING DATA REMINDERS ─────────────────────────────────────────
+  const sendMissingDataAlert = async (missingItems) => {
+    const webhookUrl = import.meta.env.VITE_SLACK_WEBHOOK_URL;
+    if (!webhookUrl) return;
+    const customerName = formData.company_name || "New Customer";
+    const blocks = [
+      { type: "header", text: { type: "plain_text", text: `⚠️ Missing Critical Data — ${customerName}` }},
+      { type: "section", text: { type: "mrkdwn", text: `*@amit* — the following information is still missing from ${customerName}'s onboarding form and is required before SymX can proceed:\n\n${missingItems.map(m => `• ${m}`).join("\n")}` }},
+      { type: "section", text: { type: "mrkdwn", text: `*Action required:* Please reach out to ${formData.company_name || "the customer"} to collect this information.\n_This reminder will repeat every 48 hours until resolved._` }},
+      { type: "divider" },
+    ];
+    try {
+      await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blocks }),
+      });
+    } catch(e) {}
+  };
+
   return (
     <div className="app">
       <style>{STYLES}</style>
@@ -279,13 +348,26 @@ Respond with ONLY valid JSON. No markdown.`;
         <nav className="sidebar">
           <div className="nav-group">
             <div className="nav-label">Customer Provides</div>
-            {customerSections.map((s, i) => (
-              <button key={s.id} className={`nav-btn ${activeSection === i ? "active" : ""}`}
-                onClick={() => setActiveSection(i)}>
-                <span className="nav-icon">{s.icon}</span>
-                <span className="nav-text">{s.label}</span>
-              </button>
-            ))}
+            {customerSections.map((s, i) => {
+              const score = sectionScores[s.id];
+              const isCritical = criticalSections[s.id];
+              return (
+                <button key={s.id}
+                  className={`nav-btn ${activeSection === i ? "active" : ""} ${isCritical ? "nav-critical" : ""}`}
+                  onClick={() => setActiveSection(i)}>
+                  <span className="nav-icon">{s.icon}</span>
+                  <span className="nav-text">{s.label}</span>
+                  <span className="nav-score-wrap">
+                    {isCritical && <span className="nav-warn-dot" title="Critical data missing">⚠</span>}
+                    {score !== undefined && (
+                      <span className={`nav-score ${score === 100 ? "complete" : score > 0 ? "partial" : "empty"}`}>
+                        {score}%
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </div>
           <div className="nav-group" style={{ borderTop: "1px solid #1a2f4a", paddingTop: 16 }}>
             <div className="nav-label">SymX Internal</div>
@@ -301,12 +383,17 @@ Respond with ONLY valid JSON. No markdown.`;
           </div>
 
           <div className="sidebar-actions">
+            {hasCriticalGaps && (
+              <div className="critical-banner">
+                ⚠️ Critical data missing — form can still be submitted. Amit will be alerted on Slack.
+              </div>
+            )}
             {!submitted ? (
               <>
                 <button className="btn-submit" onClick={handleSubmit}>
                   ⚡ Submit & Generate
                 </button>
-                <div className="submit-note">Triggers AI brief + Slack alert to team</div>
+                <div className="submit-note">Triggers SymX Intelligence brief + Slack alert</div>
                 {saved && <button className="btn-clear" onClick={() => { clearState(); window.location.reload(); }}>Clear saved data</button>}
               </>
             ) : (
@@ -324,9 +411,9 @@ Respond with ONLY valid JSON. No markdown.`;
         <main className="content">
           {activeSection === 0  && <SectionCompany data={formData} set={set} />}
           {activeSection === 1  && <SectionProducts products={products} toggle={toggleProduct} soldProducts={soldProducts} />}
-          {activeSection === 2  && <SectionStakeholders stakeholders={stakeholders} shAdd={shAdd} shSet={shSet} shDel={shDel} />}
-          {activeSection === 3  && <SectionFleet fleet={fleet} fleetAdd={fleetAdd} fleetSet={fleetSet} fleetDel={fleetDel} fleetDup={fleetDup} handleCSVImport={handleCSVImport} />}
-          {activeSection === 4  && <SectionConnectivity data={formData} set={set} mineType={formData.mine_type} />}
+          {activeSection === 2  && <SectionStakeholders stakeholders={stakeholders} shAdd={shAdd} shSet={shSet} shDel={shDel} isCritical={criticalSections.stakeholders} />}
+          {activeSection === 3  && <SectionFleet fleet={fleet} fleetAdd={fleetAdd} fleetSet={fleetSet} fleetDel={fleetDel} fleetDup={fleetDup} handleCSVImport={handleCSVImport} isCritical={criticalSections.fleet} />}
+          {activeSection === 4  && <SectionConnectivity data={formData} set={set} mineType={formData.mine_type} isCritical={criticalSections.connectivity} />}
           {activeSection === 5  && <SectionOperations data={formData} set={set} soldProducts={soldProducts} />}
           {activeSection === 6  && <SectionIntegrations data={formData} set={set} />}
           {activeSection === 7  && <SectionDocuments data={formData} set={set} />}
@@ -358,7 +445,7 @@ function SectionHeader({ icon, title, subtitle, tag }) {
         <span className="sh-icon">{icon}</span>
         <div>
           <h2 className="sh-title">{title}</h2>
-          {tag && <span className={`tag ${cls}`}>{tag === "customer" ? "Customer" : tag === "symx" ? "SymX Internal" : "AI Generated"}</span>}
+          {tag && <span className={`tag ${cls}`}>{tag === "customer" ? "Customer" : tag === "symx" ? "SymX Internal" : "SymX Intelligence"}</span>}
         </div>
       </div>
       {subtitle && <p className="sh-sub">{subtitle}</p>}
@@ -457,11 +544,16 @@ function SectionProducts({ products, toggle, soldProducts }) {
 }
 
 // ── SECTION: STAKEHOLDERS ─────────────────────────────────────────────────────
-function SectionStakeholders({ stakeholders, shAdd, shSet, shDel }) {
+function SectionStakeholders({ stakeholders, shAdd, shSet, shDel, isCritical }) {
   return (
     <div>
       <SectionHeader icon="👥" title="Stakeholder Directory" tag="customer"
         subtitle="Everyone who will receive alerts, access dashboards, or be involved in training and go-live. Include your IT contact for firewall/network access." />
+      {isCritical && (
+        <div className="critical-section-warning">
+          ⚠️ <strong>At least 2 stakeholders required</strong> — Operations lead and Maintenance lead minimum. Without this, SymX cannot configure access roles or alert routing. Amit will be reminded on Slack every 48 hours until resolved.
+        </div>
+      )}
       {stakeholders.map((sh, idx) => (
         <div key={sh.id} className="card" style={{ marginBottom: 12 }}>
           <div className="card-header-row">
@@ -503,11 +595,12 @@ function SectionStakeholders({ stakeholders, shAdd, shSet, shDel }) {
   );
 }
 
-// ── SECTION: FLEET (fixed — bulk import, duplicate, no WiFi password) ─────────
-function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSVImport }) {
+// ── SECTION: FLEET (bulk import — CSV + Excel, duplicate, no WiFi password) ──
+function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSVImport, isCritical }) {
   const [mode, setMode] = useState("form"); // "form" | "csv"
   const [csvText, setCsvText] = useState("");
   const [csvError, setCsvError] = useState("");
+  const fileInputRef = useRef(null);
 
   const applyCSV = () => {
     setCsvError("");
@@ -522,6 +615,31 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
     setCsvText("");
   };
 
+  const handleFileUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (ext === "csv") {
+      const text = await file.text();
+      setCsvText(text);
+      setMode("csv");
+    } else if (["xlsx","xls","xlsm"].includes(ext)) {
+      // Dynamic import SheetJS
+      try {
+        const XLSX = await import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/xlsx.mjs");
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: "array" });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_csv(ws);
+        setCsvText(rows);
+        setMode("csv");
+      } catch(err) {
+        setCsvError("Failed to read Excel file. Try saving as CSV first.");
+      }
+    }
+    e.target.value = "";
+  };
+
   const downloadTemplate = () => {
     const blob = new Blob([FLEET_CSV_TEMPLATE], { type: "text/csv" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
@@ -533,9 +651,17 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
       <SectionHeader icon="🚛" title="Fleet & Vehicle Inventory" tag="customer"
         subtitle="Every vehicle in scope. Asset ID must match your dispatch/AS400 system exactly — any mismatch corrupts all cycle data." />
 
+      {isCritical && (
+        <div className="critical-section-warning">
+          ⚠️ <strong>Fleet list is empty.</strong> This is required for hardware scoping, protocol detection, and go-live. Add vehicles below or upload a file. If submitted without this, Amit will receive a Slack reminder every 48 hours until it's provided.
+        </div>
+      )}
+
       <div className="toggle-bar">
         <button className={`toggle-btn ${mode === "form" ? "active" : ""}`} onClick={() => setMode("form")}>One at a time</button>
-        <button className={`toggle-btn ${mode === "csv" ? "active" : ""}`} onClick={() => setMode("csv")}>Bulk CSV import</button>
+        <button className={`toggle-btn ${mode === "csv" ? "active" : ""}`} onClick={() => setMode("csv")}>Paste CSV</button>
+        <button className="toggle-btn" onClick={() => fileInputRef.current?.click()}>⬆ Upload file</button>
+        <input ref={fileInputRef} type="file" accept=".csv,.xlsx,.xls,.xlsm" style={{ display:"none" }} onChange={handleFileUpload} />
         <span className="fleet-count">{fleet.filter(v => v.make).length} vehicle{fleet.filter(v => v.make).length !== 1 ? "s" : ""} entered</span>
       </div>
 
@@ -579,7 +705,7 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
                   <Sel value={v.tpms} onChange={val => fleetSet(v.id, "tpms", val)} options={[{value:"yes",label:"Yes"},{value:"no",label:"No"}]} />
                 </Field>
               </div>
-              <Field label="O&M Manual — paste document link (SymX AI will extract sensor & protocol list)">
+              <Field label="O&M Manual — paste document link (SymX will extract sensor & protocol list)">
                 <Inp value={v.manual_url} onChange={val => fleetSet(v.id, "manual_url", val)} placeholder="https://... or 'will email separately'" />
               </Field>
             </div>
@@ -592,12 +718,17 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
 }
 
 // ── SECTION: CONNECTIVITY (WiFi password field removed) ───────────────────────
-function SectionConnectivity({ data, set, mineType }) {
+function SectionConnectivity({ data, set, mineType, isCritical }) {
   const isUG = mineType === "Underground" || mineType === "Both";
   return (
     <div>
       <SectionHeader icon="📡" title="Site Connectivity" tag="customer"
         subtitle="SymX supports WiFi Mesh (HaLow 1km), LTE, BLE, and Satellite. Help us understand your current infrastructure so we plan the right stack before arriving on-site." />
+      {isCritical && (
+        <div className="critical-section-warning">
+          ⚠️ <strong>No connectivity information provided.</strong> WiFi SSID or LTE coverage is required for SymX to plan the connectivity solution. Without this, hardware cannot be configured before installation. Amit will be reminded on Slack until this is completed.
+        </div>
+      )}
       <div className="card">
         <div className="card-section-title">📶 Wi-Fi / Network</div>
         <div className="grid2">
@@ -926,9 +1057,9 @@ function SectionSymXData({ data, soldProducts }) {
 function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldProducts, formData, slackStatus }) {
   if (aiLoading) return (
     <div className="ai-loading">
-      <div className="ai-spinner">🧠</div>
-      <h2>Generating Customer Intelligence Brief</h2>
-      <p>Claude is parsing fleet data, mapping stakeholders, detecting protocols, and assigning tasks...</p>
+      <div className="ai-spinner">⚡</div>
+      <h2>Generating Intelligence Brief</h2>
+      <p>SymX is reading fleet data, mapping stakeholders, detecting protocols, and assigning tasks...</p>
       <div className="loading-steps">
         {["Reading fleet for CAN/J1939 protocol detection...","Mapping stakeholder org chart...","Assessing connectivity requirements...","Scoping team tasks to purchased products only...","Calculating ROI projection..."].map((m, i) => (
           <div key={i} className="loading-step" style={{ animationDelay: `${i * 0.5}s` }}>{m}</div>
@@ -949,11 +1080,11 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
 
   return (
     <div>
-      <SectionHeader icon="🧠" title="AI Customer Intelligence Brief" tag="ai"
+      <SectionHeader icon="⚡" title="SymX Intelligence Brief" tag="ai"
         subtitle={`Auto-generated for ${formData.company_name || "this customer"} — ${new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`} />
 
       <div className={`slack-status-card ${slackStatus}`}>
-        <span>{slackStatus === "sent" ? "✅ Slack notification sent to #onboarding-alerts — Amit, Ajay, and Mayank notified." : slackStatus === "error" ? "⚠️ Slack webhook not configured — set VITE_SLACK_WEBHOOK_URL in .env to enable." : "⏳ Sending Slack notification..."}</span>
+        <span>{slackStatus === "sent" ? "✅ Slack notification sent to #onboarding-alerts — Amit, Ajay, and Mayank notified." : slackStatus === "error" ? "⚠️ Slack webhook not configured — set VITE_SLACK_WEBHOOK_URL in Netlify environment variables." : "⏳ Sending Slack notification..."}</span>
       </div>
 
       {aiOutput.customer_summary && (
@@ -1232,6 +1363,16 @@ const STYLES = `
   .risk-sev.low{background:#0a2a10;color:var(--green)}
   .risk-risk{font-size:13px;color:var(--text);font-weight:500}
   .risk-mit{font-size:12px;color:var(--text4)}
+  .nav-score-wrap{display:flex;align-items:center;gap:4px;flex-shrink:0}
+  .nav-score{font-size:10px;font-weight:700;padding:1px 6px;border-radius:10px;min-width:32px;text-align:center}
+  .nav-score.complete{background:#0c2a1c;color:var(--green);border:1px solid #1a4a30}
+  .nav-score.partial{background:#1a1200;color:var(--yellow);border:1px solid #4a3000}
+  .nav-score.empty{background:#1a0808;color:#f87171;border:1px solid #3a1010}
+  .nav-warn-dot{font-size:10px;color:var(--yellow)}
+  .nav-btn.nav-critical{border-left:2px solid var(--yellow) !important}
+  .critical-banner{background:#1a1000;border:1px solid #4a3000;border-radius:8px;padding:10px 12px;font-size:11px;color:var(--yellow);margin-bottom:10px;line-height:1.5}
+  .critical-section-warning{background:#1a1000;border:1px solid #5a3500;border-radius:10px;padding:14px 16px;font-size:13px;color:#fbbf24;margin-bottom:18px;line-height:1.6}
+  .critical-section-warning strong{color:#fcd34d}
   .timeline-grid{display:flex;flex-wrap:wrap;gap:10px}
   .timeline-card{padding:10px 16px;background:var(--bg2);border:1px solid var(--border);border-radius:8px}
   .timeline-key{font-size:10px;color:var(--text4);text-transform:uppercase;letter-spacing:.05em}
