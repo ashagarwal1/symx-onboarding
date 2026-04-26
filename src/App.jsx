@@ -233,11 +233,12 @@ Respond with ONLY valid JSON. No markdown.`;
     }
   };
 
-  const sendSlackNotification = async () => {
+  const sendSlackNotification = async (overrideText) => {
     const webhookUrl = import.meta.env.VITE_SLACK_WEBHOOK_URL;
     if (!webhookUrl) { setSlackStatus("error"); return; }
     setSlackStatus("sending");
-    const text = [
+
+    const text = overrideText || [
       `🚀 *New SymX Onboarding Submission*`,
       `*Customer:* ${formData.company_name || "—"} | ${formData.site_name || "—"}`,
       `*Country:* ${formData.country || "—"} | *Mine Type:* ${formData.mine_type || "—"}`,
@@ -248,12 +249,26 @@ Respond with ONLY valid JSON. No markdown.`;
       `\n*Assign to:* @amit (PM) | @ajay (IoT) | @mayank (Data)`,
       `\n_Full intelligence brief generated. Review at onboarding portal._`
     ].join("\n");
+
+    // Use Netlify proxy in prod to avoid CORS; direct in dev
+    const PROXY = import.meta.env.DEV ? webhookUrl : "/api/slack";
+
     try {
-      await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text })
-      });
+      if (import.meta.env.DEV) {
+        // In dev: direct POST (may hit CORS but works from server-side tools)
+        await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+      } else {
+        // In prod: route through Netlify edge function which has the webhook URL server-side
+        await fetch("/api/slack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+      }
       setSlackStatus("sent");
     } catch { setSlackStatus("error"); }
   };
@@ -309,18 +324,20 @@ Respond with ONLY valid JSON. No markdown.`;
     const webhookUrl = import.meta.env.VITE_SLACK_WEBHOOK_URL;
     if (!webhookUrl) return;
     const customerName = formData.company_name || "New Customer";
-    const blocks = [
-      { type: "header", text: { type: "plain_text", text: `⚠️ Missing Critical Data — ${customerName}` }},
-      { type: "section", text: { type: "mrkdwn", text: `*@amit* — the following information is still missing from ${customerName}'s onboarding form and is required before SymX can proceed:\n\n${missingItems.map(m => `• ${m}`).join("\n")}` }},
-      { type: "section", text: { type: "mrkdwn", text: `*Action required:* Please reach out to ${formData.company_name || "the customer"} to collect this information.\n_This reminder will repeat every 48 hours until resolved._` }},
-      { type: "divider" },
-    ];
+    const text = [
+      `⚠️ *Missing Critical Data — ${customerName}*`,
+      `*@amit* — the following is still missing from ${customerName}'s onboarding and is required before SymX can proceed:`,
+      missingItems.map(m => `• ${m}`).join("\n"),
+      `\n*Action required:* Please contact the customer to collect this information.`,
+      `_This reminder will repeat every 48 hours until resolved._`,
+    ].join("\n");
     try {
-      await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ blocks }),
-      });
+      const endpoint = import.meta.env.DEV ? webhookUrl : "/api/slack";
+      if (import.meta.env.DEV) {
+        await fetch(webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      } else {
+        await fetch("/api/slack", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      }
     } catch(e) {}
   };
 
@@ -383,26 +400,32 @@ Respond with ONLY valid JSON. No markdown.`;
           </div>
 
           <div className="sidebar-actions">
-            {hasCriticalGaps && (
-              <div className="critical-banner">
-                ⚠️ Critical data missing — form can still be submitted. Amit will be alerted on Slack.
-              </div>
-            )}
+            {/* Submit button ALWAYS on top, never buried under warnings */}
             {!submitted ? (
               <>
                 <button className="btn-submit" onClick={handleSubmit}>
                   ⚡ Submit & Generate
                 </button>
-                <div className="submit-note">Triggers SymX Intelligence brief + Slack alert</div>
+                <div className="submit-note">Available at any point — submit now or complete more sections first</div>
+                {hasCriticalGaps && (
+                  <div className="critical-banner">
+                    ⚠️ Critical gaps detected — form can still be submitted. Amit will be alerted on Slack to follow up.
+                  </div>
+                )}
                 {saved && <button className="btn-clear" onClick={() => { clearState(); window.location.reload(); }}>Clear saved data</button>}
               </>
             ) : (
-              <div className={`slack-badge ${slackStatus}`}>
-                <div className="slack-icon">{slackStatus === "sent" ? "✅" : slackStatus === "error" ? "⚠️" : "⏳"}</div>
-                <div className="slack-text">
-                  {slackStatus === "sent" ? "Slack notified" : slackStatus === "error" ? "Slack config needed" : "Processing..."}
+              <>
+                <div className={`slack-badge ${slackStatus}`}>
+                  <div className="slack-icon">{slackStatus === "sent" ? "✅" : slackStatus === "error" ? "⚠️" : "⏳"}</div>
+                  <div className="slack-text">
+                    {slackStatus === "sent" ? "Slack notified — Amit, Ajay, Mayank alerted" : slackStatus === "error" ? "Add VITE_SLACK_WEBHOOK_URL in Netlify" : "Sending Slack alert..."}
+                  </div>
                 </div>
-              </div>
+                <button className="btn-submit" style={{ marginTop: 10 }} onClick={() => { setSubmitted(false); setAiOutput(null); setActiveSection(11); }}>
+                  ↺ Re-generate Brief
+                </button>
+              </>
             )}
           </div>
         </nav>
