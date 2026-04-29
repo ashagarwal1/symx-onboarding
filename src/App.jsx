@@ -124,17 +124,32 @@ function calcFleetROI(fleet, products, formData) {
 // ── CONSTANTS ────────────────────────────────────────────────────────────────
 
 const PRODUCTS = [
-  { id: "x_machines", label: "X.Machines", desc: "Fleet telemetry — engine, speed, fuel, utilisation", hw: "Symbot telematics device (CAN/J1939)" },
-  { id: "x_parts",    label: "X.Parts",    desc: "Predictive health + work order management",         hw: "Derived from X.Machines sensors" },
-  { id: "x_tires",   label: "X.Tires",    desc: "TPMS — real-time tire pressure & life prediction",  hw: "TPMS sensor per tire position" },
-  { id: "x_inspect", label: "X.Inspect",  desc: "Pre-shift inspection app — photos, logs, compliance",hw: "Mobile app only (iOS / Android)" },
-  { id: "x_dispatch",label: "X.Dispatch", desc: "Live fleet dispatch — GPS (surface) / BLE (underground)", hw: "GPS or BLE beacons" },
-  { id: "x_radar",   label: "X.Radar",    desc: "Internal data visibility & validation dashboard",   hw: "No hardware — software only" },
+  { id: "x_machines", label: "X.Machines", desc: "Fleet telemetry — engine, speed, fuel, utilisation",     hw: "Symbot device per vehicle (CAN/J1939)", hw_note: "Physical install required" },
+  { id: "x_parts",    label: "X.Parts",    desc: "Predictive health + work order management",               hw: "No additional hardware — reads X.Machines data", hw_note: "Requires X.Machines" },
+  { id: "x_tires",   label: "X.Tires",    desc: "TPMS — real-time tire pressure & life prediction",        hw: "TPMS sensor per tire position (6/truck surface, 4/truck UG)", hw_note: "Physical install required" },
+  { id: "x_inspect", label: "X.Inspect",  desc: "Pre-shift inspection — digital checklists, photos, compliance", hw: "Mobile app only (iOS / Android)", hw_note: "App install only" },
+  { id: "x_dispatch",label: "X.Dispatch", desc: "Live fleet dispatch — GPS (surface) / BLE (underground)", hw: "GPS antenna (surface) or BLE beacons (underground)", hw_note: "Physical install required" },
+  { id: "x_radar",   label: "X.Radar",    desc: "Internal data visibility & validation dashboard",         hw: "No hardware — software only", hw_note: "Software only" },
 ];
 
 const STAKEHOLDER_ROLES = [
-  "Mine Manager / Operations Director","Shift Supervisor","Maintenance Lead","Maintenance Technician",
-  "IT Lead","Safety Officer","Site Planner / Scheduler","Dispatcher","Procurement Lead","Finance / Commercial Lead",
+  "Mine Manager / Operations Director","General Manager","Shift Supervisor",
+  "Maintenance Lead","Maintenance Superintendent","Maintenance Technician",
+  "IT Lead","IT Manager","OT / SCADA Engineer",
+  "Safety Officer","Training Coordinator",
+  "Site Planner / Scheduler","Dispatcher","Procurement Lead","Finance / Commercial Lead",
+  "Project Manager","Other",
+];
+
+const SYMX_TEAM_LIST = [
+  "Amit Patel — PM & Implementation Lead",
+  "Ajaypal Sandhu — IoT & Firmware Lead",
+  "Mayank Mahajan — Data Engineering Lead",
+  "Saikat — Engineering",
+  "Sumeet — Engineering",
+  "Bashir — Operations",
+  "Ash Agarwal — CEO",
+  "Other",
 ];
 
 const VEHICLE_TYPES = ["Haul Truck","Front-End Loader","Excavator","LHD (Underground)","Drill","Dozer","Grader","Water Truck","Fuel Truck","Service Vehicle","Other"];
@@ -167,7 +182,8 @@ const SECTIONS = [
 
 const EMPTY_VEHICLE = () => ({
   id: crypto.randomUUID(), make: "", model: "", serial: "", asset_id: "",
-  vehicle_type: "", year: "", protocol: "", payload_sensor: "", tpms: ""
+  vehicle_type: "", year: "", protocol: "", payload_sensor: "", tpms: "",
+  manual_url: "", manual_file: null, manual_file_name: "", diag_photo: null,
 });
 
 const EMPTY_STAKEHOLDER = () => ({
@@ -176,7 +192,24 @@ const EMPTY_STAKEHOLDER = () => ({
 });
 
 // ── STORAGE ──────────────────────────────────────────────────────────────────
-const STORAGE_KEY = "symx_onboarding_v1";
+const STORAGE_KEY = "symx_onboarding_v2";
+const ONBOARDING_INDEX_KEY = "symx_onboarding_index";
+
+function getOnboardingIndex() {
+  try { return JSON.parse(localStorage.getItem(ONBOARDING_INDEX_KEY) || "[]"); } catch { return []; }
+}
+function saveOnboardingToIndex(id, label) {
+  const idx = getOnboardingIndex().filter(o => o.id !== id);
+  idx.unshift({ id, label, ts: Date.now() });
+  try { localStorage.setItem(ONBOARDING_INDEX_KEY, JSON.stringify(idx.slice(0, 20))); } catch {}
+}
+function loadOnboarding(id) {
+  try { const s = localStorage.getItem(`symx_ob_${id}`); return s ? JSON.parse(s) : null; } catch { return null; }
+}
+function saveOnboarding(id, state) {
+  try { localStorage.setItem(`symx_ob_${id}`, JSON.stringify(state)); } catch {}
+}
+function newOnboardingId() { return `ob_${Date.now()}_${Math.random().toString(36).slice(2,7)}`; }
 
 function saveState(state) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(e) {}
@@ -189,11 +222,19 @@ function clearState() {
 }
 
 // ── MAIN APP ─────────────────────────────────────────────────────────────────
-export default function App({ session = {}, onLogout, onBack }) {
-  const saved = loadState();
+export default function App({ session = {}, onLogout, onBack, initialOnboardingId = null }) {
+  const [obId] = useState(() => initialOnboardingId || newOnboardingId());
   const isInternal = session?.userType === "internal";
+  const [theme, setTheme] = useState(() => localStorage.getItem("symx_theme") || "dark");
 
-  // Merge session pre-fills with saved state — session wins for fresh logins
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    localStorage.setItem("symx_theme", next);
+  };
+
+  // Load from keyed onboarding storage, fall back to legacy key, then session
+  const saved = loadOnboarding(obId) || loadState();
   const initialForm = Object.keys(saved?.formData || {}).length > 0
     ? saved.formData
     : { ...(session?.formData || {}) };
@@ -211,15 +252,19 @@ export default function App({ session = {}, onLogout, onBack }) {
   const topRef = useRef(null);
   const saveTimer = useRef(null);
 
-  // Auto-save every change with debounce
+  // Auto-save every change with debounce — keyed per onboarding ID
   useEffect(() => {
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      saveState({ formData, fleet, stakeholders, products });
+      const state = { formData, fleet, stakeholders, products };
+      saveOnboarding(obId, state);
+      saveState(state); // legacy fallback
+      const label = `${formData.company_name || "New onboarding"} — ${formData.site_name || ""}`.trim().replace(/—\s*$/, "");
+      saveOnboardingToIndex(obId, label);
       setSaveIndicator(true);
       setTimeout(() => setSaveIndicator(false), 1500);
     }, 800);
-  }, [formData, fleet, stakeholders, products]);
+  }, [formData, fleet, stakeholders, products, obId]);
 
   const set = (k, v) => setFormData(p => ({ ...p, [k]: v }));
 
@@ -242,7 +287,6 @@ export default function App({ session = {}, onLogout, onBack }) {
       .replace(/[áàâä]/g,"a").replace(/[éèêë]/g,"e").replace(/[íìîï]/g,"i")
       .replace(/[óòôö]/g,"o").replace(/[úùûü]/g,"u").replace(/[\s\-_.]+/g,"_"));
 
-    // Alias map: any variant → our canonical field name
     const ALIASES = {
       make: ["make","marca","fabricante","oem","manufacturer","brand"],
       model: ["model","modelo","modello","modell","mod","tipo_de_equipo","tipo","type","vehicle_type","equipment_type","equipo"],
@@ -255,7 +299,6 @@ export default function App({ session = {}, onLogout, onBack }) {
       manual_url: ["manual","manual_url","om_manual","mantenimiento"],
     };
 
-    // Build header→field mapping
     const colMap = rawHeaders.map(h => {
       for (const [field, aliases] of Object.entries(ALIASES)) {
         if (aliases.some(a => h.includes(a) || a.includes(h))) return field;
@@ -264,7 +307,6 @@ export default function App({ session = {}, onLogout, onBack }) {
     });
 
     const rows = lines.slice(1).filter(l => l.trim()).map(line => {
-      // Handle quoted CSV values
       const vals = line.match(/(".*?"|[^,]+|(?<=,)(?=,)|(?<=,)$|^(?=,))/g) || line.split(",");
       const obj = EMPTY_VEHICLE();
       colMap.forEach((field, i) => {
@@ -272,11 +314,19 @@ export default function App({ session = {}, onLogout, onBack }) {
           obj[field] = (vals[i] || "").replace(/^"|"$/g,"").trim();
         }
       });
-      // If make is still empty but model has "Sandvik TH551i" style, split it
+
+      // Post-import: if model contains a combined "Make Model" string (e.g. "Sandvik TH551i"), split it
       if (!obj.make && obj.model) {
         const parts = obj.model.trim().split(/\s+/);
         if (parts.length >= 2) { obj.make = parts[0]; obj.model = parts.slice(1).join(" "); }
       }
+
+      // Post-import: auto-fill protocol from known machine specs
+      if (obj.make && obj.model && !obj.protocol) {
+        const spec = lookupMachineSpec(obj.make, obj.model, obj.vehicle_type);
+        if (spec?.protocol) obj.protocol = spec.protocol;
+      }
+
       return obj;
     }).filter(r => r.make || r.model || r.asset_id);
 
@@ -302,7 +352,7 @@ export default function App({ session = {}, onLogout, onBack }) {
     if (fleet.filter(v => v.make && v.model).length === 0) missing.push("Fleet list — make, model, and asset ID for all vehicles in scope");
     if (stakeholders.filter(s => s.name && s.role).length < 2) missing.push("Stakeholder directory — minimum: Operations lead, Maintenance lead, IT contact");
     if (!formData.wifi_ssid && !formData.lte_coverage) missing.push("Site connectivity — WiFi SSID or LTE coverage details needed");
-    if (!formData.doc_om_manuals) missing.push("O&M manuals — required for sensor and protocol mapping");
+    if (!formData.doc_om_manuals) missing.push("OEM manuals — required for sensor and protocol mapping");
     if (missing.length > 0) sendMissingDataAlert(missing);
     await generateBrief();
   };
@@ -378,8 +428,27 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
         method: "POST", headers: reqHeaders,
         body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 3000, messages: [{ role: "user", content: prompt }] })
       });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        const diagnosis = res.status === 401 ? "API key missing or invalid — set ANTHROPIC_API_KEY in Netlify environment variables"
+          : res.status === 429 ? "Rate limit reached — wait 60 seconds and retry"
+          : res.status === 500 ? "SymX API proxy error — check Netlify edge function logs"
+          : `HTTP ${res.status} — ${errBody.slice(0, 120)}`;
+        setAiOutput({ error: true, message: diagnosis, status: res.status });
+        await sendSlackNotification(null);
+        return;
+      }
+
       const data = await res.json();
+      if (data.error) {
+        setAiOutput({ error: true, message: `API error: ${data.error.message || JSON.stringify(data.error)}`, status: 0 });
+        await sendSlackNotification(null);
+        return;
+      }
+
       const text = data.content?.find(b => b.type === "text")?.text || "";
+      if (!text) { setAiOutput({ error: true, message: "Empty response from intelligence engine — retry", status: 0 }); return; }
       const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
       // Attach computed machine ROI to the output — this is the authoritative number
       parsed._roi = roiCalc;
@@ -389,7 +458,10 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
       // Send confirmation emails
       await sendConfirmationEmails(parsed);
     } catch (e) {
-      setAiOutput({ error: true, message: "Generation failed. Please retry." });
+      const msg = e instanceof SyntaxError
+        ? "Response parsing failed — the intelligence engine returned malformed JSON. Retry or check Netlify function logs."
+        : `Unexpected error: ${e.message}. Check browser console and Netlify function logs.`;
+      setAiOutput({ error: true, message: msg });
       await sendSlackNotification(null);
     } finally {
       setAiLoading(false);
@@ -545,7 +617,7 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
   };
 
   return (
-    <div className="app">
+    <div className={`app theme-${theme}`}>
       <style>{STYLES}</style>
 
       {/* Header */}
@@ -561,8 +633,9 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
         </div>
         <div className="header-right">
           {saveIndicator && <span className="save-badge">✓ Saved</span>}
-          {session?.name && <span style={{ fontSize:12,color:"#4a6080" }}>{session.name}</span>}
-          {onLogout && <button onClick={onLogout} style={{ background:"transparent",border:"1px solid #1a2f4a",color:"#4a6080",borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer",fontFamily:"inherit" }}>Sign out</button>}
+          {session?.name && <span style={{ fontSize:12,color:"var(--text3)" }}>{session.name}</span>}
+          <button onClick={toggleTheme} title="Toggle light/dark" style={{ background:"transparent",border:"1px solid var(--border)",color:"var(--text3)",borderRadius:6,padding:"4px 8px",fontSize:14,cursor:"pointer",fontFamily:"inherit" }}>{theme === "dark" ? "☀️" : "🌙"}</button>
+          {onLogout && <button onClick={onLogout} style={{ background:"transparent",border:"1px solid var(--border)",color:"var(--text3)",borderRadius:6,padding:"4px 10px",fontSize:11,cursor:"pointer",fontFamily:"inherit" }}>Sign out</button>}
           <div className="progress-badge">{progress}%</div>
         </div>
       </header>
@@ -614,11 +687,23 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
                   ⚡ Submit & Generate
                 </button>
                 <div className="submit-note">Available at any point — submit now or complete more sections first</div>
-                {hasCriticalGaps && (
-                  <div className="critical-banner">
-                    ⚠️ Critical gaps detected — form can still be submitted. Amit will be alerted on Slack to follow up.
-                  </div>
-                )}
+                {hasCriticalGaps && (() => {
+                  const flags = getActiveRedFlags(formData, fleet, stakeholders);
+                  return (
+                    <div className="critical-banner">
+                      ⚠️ {flags.length} gap{flags.length !== 1?"s":""} detected — form can still be submitted.
+                      {flags.length > 0 && (
+                        <div style={{ marginTop:6, display:"flex", flexDirection:"column", gap:4 }}>
+                          {flags.slice(0,3).map((f,i) => (
+                            <div key={i} style={{ fontSize:10, color: f.severity==="High"?"var(--red)":f.severity==="Medium"?"var(--yellow)":"var(--text3)" }}>
+                              {f.severity==="High"?"🔴":f.severity==="Medium"?"🟡":"🟢"} {f.missing}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {saved && <button className="btn-clear" onClick={() => { clearState(); window.location.reload(); }}>Clear saved data</button>}
               </>
             ) : (
@@ -639,6 +724,11 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
 
         {/* Content */}
         <main className="content">
+        {/* ── SymBot Progress Bar ── */}
+        {activeSection < 8 && (
+          <SymBotBar progress={progress} sectionScores={sectionScores} />
+        )}
+
           {activeSection === 0  && <SectionCompany data={formData} set={set} sites={session?.sites || []} />}
           {activeSection === 1  && <SectionProducts products={products} toggle={toggleProduct} soldProducts={soldProducts} />}
           {activeSection === 2  && <SectionStakeholders stakeholders={stakeholders} shAdd={shAdd} shSet={shSet} shDel={shDel} isCritical={criticalSections.stakeholders} />}
@@ -661,11 +751,94 @@ Respond with ONLY valid JSON. No markdown. No commentary.`;
           </div>
         </main>
       </div>
+
+      {/* Mobile bottom nav */}
+      <nav className="mobile-nav">
+        <div className="mobile-nav-inner">
+          {[
+            { icon:"🏔️", label:"Site",     idx:0 },
+            { icon:"🚛", label:"Fleet",    idx:3 },
+            { icon:"📡", label:"Connect",  idx:4 },
+            { icon:"⚙️", label:"KPIs",     idx:5 },
+            { icon:"⚡", label:"Brief",    idx:11 },
+          ].map(m => (
+            <button key={m.idx} className={`mob-nav-btn ${activeSection===m.idx?"active":""}`} onClick={() => setActiveSection(m.idx)}>
+              <span className="mob-nav-icon">{m.icon}</span>
+              <span className="mob-nav-label">{m.label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
     </div>
   );
 }
 
 // ── SECTION COMPONENTS ────────────────────────────────────────────────────────
+
+// ── SYMBOT PROGRESS BAR ──────────────────────────────────────────────────────
+const SYMBOT_MESSAGES = [
+  [0,  "Hi! I'm SymBot 🤖 Let's get your mine connected. Start with your site details."],
+  [20, "Good start! Add your fleet next — this is where the ROI model gets specific."],
+  [40, "Fleet looking good. Site connectivity is next — don't skip it, Ajay needs this."],
+  [60, "Over halfway! Operations KPIs let us calculate your exact savings."],
+  [80, "Almost there. Once you submit, we generate your full intelligence brief."],
+  [100,"Ready to generate your SymX Intelligence Brief! Hit Submit below."],
+];
+
+function SymBotBar({ progress, sectionScores }) {
+  const msg = SYMBOT_MESSAGES.reduce((acc, [threshold, text]) => progress >= threshold ? text : acc, SYMBOT_MESSAGES[0][1]);
+  return (
+    <div className="symbot-bar">
+      <span className="symbot-mascot">🤖</span>
+      <span className="symbot-msg">{msg}</span>
+      <div className="symbot-progress" style={{ minWidth:80 }}>
+        <div className="symbot-fill" style={{ width:`${progress}%` }} />
+      </div>
+      <span style={{ fontSize:11, fontWeight:700, color:"var(--accent)", flexShrink:0 }}>{progress}%</span>
+    </div>
+  );
+}
+
+// ── RED FLAG IMPACT TABLE ─────────────────────────────────────────────────────
+// Maps missing data → benefit lost (shown as warning in sidebar and on submit)
+const RED_FLAGS = [
+  { check: (fd, fl, sh) => fl.filter(v=>v.make).length === 0,
+    severity: "High",
+    missing: "Fleet list",
+    impact: "ROI model cannot be calculated. Hardware scope undefined. Installation cannot be scheduled." },
+  { check: (fd) => !fd.wifi_ssid && !fd.lte_coverage,
+    severity: "High",
+    missing: "Site connectivity",
+    impact: "SymX cannot plan AP placement. Deployment may arrive at site blind. Risk of day-1 failure." },
+  { check: (fd, fl, sh) => sh.filter(s=>s.name).length < 2,
+    severity: "High",
+    missing: "Stakeholder contacts",
+    impact: "Alert routing and platform access cannot be configured. Training cannot be scheduled." },
+  { check: (fd) => !fd.avg_payload,
+    severity: "Medium",
+    missing: "Average payload",
+    impact: "Payload-based ROI uses industry default (180t). Actual saving may be 20–40% different." },
+  { check: (fd) => !fd.cycle_time,
+    severity: "Medium",
+    missing: "Haul cycle time",
+    impact: "Productivity ROI uses default (45 min cycle). Trips-per-shift calculation will be approximate." },
+  { check: (fd) => !fd.doc_om_manuals,
+    severity: "Medium",
+    missing: "OEM Manuals",
+    impact: "Sensor and CAN protocol mapping will require manual research — adds 2–3 days to configuration." },
+  { check: (fd) => !fd.port_443 || fd.port_443 === "unknown",
+    severity: "Medium",
+    missing: "Firewall port status",
+    impact: "Cannot confirm data will flow until Ajay is on-site. Risk of installation day delays." },
+  { check: (fd) => !fd.fms,
+    severity: "Low",
+    missing: "FMS / Dispatch system",
+    impact: "Third-party system integration cannot be scoped. May need additional work during go-live." },
+];
+
+function getActiveRedFlags(formData, fleet, stakeholders) {
+  return RED_FLAGS.filter(rf => rf.check(formData, fleet, stakeholders));
+}
 
 function SectionHeader({ icon, title, subtitle, tag }) {
   const cls = { customer: "tag-customer", symx: "tag-symx", ai: "tag-ai" }[tag] || "";
@@ -806,7 +979,9 @@ function SectionCompany({ data, set, sites = [] }) {
         </div>
         <div className="grid2" style={{ marginTop: 14 }}>
           <Field label="Target Go-Live Date"><input className="inp" type="date" value={data.go_live_date || ""} onChange={e => set("go_live_date", e.target.value)} /></Field>
-          <Field label="SymX Implementation Lead"><Inp value={data.symx_lead} onChange={v => set("symx_lead", v)} placeholder="e.g. Amit Patel" /></Field>
+          <Field label="SymX Implementation Lead">
+            <Sel value={data.symx_lead} onChange={v => set("symx_lead", v)} options={SYMX_TEAM_LIST} />
+          </Field>
         </div>
       </div>
     </div>
@@ -819,6 +994,14 @@ function SectionProducts({ products, toggle, soldProducts }) {
     <div>
       <SectionHeader icon="📦" title="Products Purchased" tag="customer"
         subtitle="Select every SymX module in your agreement. This drives hardware scope, data pipeline configuration, and team task lists." />
+
+      {/* Column headers */}
+      <div style={{ display:"flex", gap:14, padding:"0 16px", marginBottom:6 }}>
+        <div style={{ flex:1, fontSize:10, fontWeight:700, color:"var(--text3)", textTransform:"uppercase", letterSpacing:".05em" }}>Product</div>
+        <div style={{ width:220, fontSize:10, fontWeight:700, color:"var(--text3)", textTransform:"uppercase", letterSpacing:".05em" }}>What it does</div>
+        <div style={{ width:220, fontSize:10, fontWeight:700, color:"var(--accent)", textTransform:"uppercase", letterSpacing:".05em" }}>Hardware Required</div>
+      </div>
+
       <div className="product-grid">
         {PRODUCTS.map(p => (
           <div key={p.id} className={`product-card ${products[p.id] ? "selected" : ""}`} onClick={() => toggle(p.id)}>
@@ -827,7 +1010,10 @@ function SectionProducts({ products, toggle, soldProducts }) {
               <div className="pc-name">{p.label}</div>
               <div className="pc-desc">{p.desc}</div>
             </div>
-            <div className="pc-hw">{p.hw}</div>
+            <div className="pc-hw">
+              <div>{p.hw}</div>
+              {p.hw_note && <div style={{ marginTop:3, fontSize:10, fontWeight:700, color: p.hw_note.includes("Physical") ? "var(--yellow)" : p.hw_note.includes("Requires") ? "var(--red)" : "var(--text3)" }}>{p.hw_note}</div>}
+            </div>
           </div>
         ))}
       </div>
@@ -878,10 +1064,20 @@ function SectionStakeholders({ stakeholders, shAdd, shSet, shDel, isCritical }) 
             <Field label="Preferred Alert Channel">
               <Sel value={sh.alert_channel} onChange={v => shSet(sh.id, "alert_channel", v)} options={[
                 { value: "email", label: "Email" },
-                { value: "sms", label: "SMS" },
+                { value: "sms", label: "SMS (if carrier supports)" },
                 { value: "in_app", label: "In-App only" },
                 { value: "email_sms", label: "Email + SMS" },
-                { value: "all", label: "All channels" },
+                { value: "confluence", label: "Confluence / Wiki notification" },
+                { value: "all", label: "All available channels" },
+              ]} />
+            </Field>
+            <Field label="Training Required">
+              <Sel value={sh.training} onChange={v => shSet(sh.id, "training", v)} options={[
+                { value: "full", label: "Full platform training (all modules)" },
+                { value: "ops_only", label: "Operations dashboard only" },
+                { value: "maintenance", label: "Maintenance & alerts" },
+                { value: "admin", label: "Admin / configuration" },
+                { value: "none", label: "No training needed" },
               ]} />
             </Field>
           </div>
@@ -987,13 +1183,28 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
                 </div>
               </div>
               <div className="grid3">
-                <Field label="OEM / Make" required><Inp value={v.make} onChange={val => fleetSet(v.id, "make", val)} placeholder="e.g. Caterpillar" /></Field>
-                <Field label="Model"><Inp value={v.model} onChange={val => fleetSet(v.id, "model", val)} placeholder="e.g. 793F" /></Field>
+                <Field label="OEM / Make" required>
+                  <Inp value={v.make} onChange={val => {
+                    fleetSet(v.id, "make", val);
+                    const spec = lookupMachineSpec(val, v.model, v.vehicle_type);
+                    if (spec?.protocol && !v.protocol) fleetSet(v.id, "protocol", spec.protocol);
+                  }} placeholder="e.g. Caterpillar" list={`make-list-${v.id}`} />
+                  <datalist id={`make-list-${v.id}`}>
+                    {["Caterpillar","Komatsu","Sandvik","Epiroc","Liebherr","BelAZ","Hitachi","Volvo","Terex"].map(m => <option key={m} value={m} />)}
+                  </datalist>
+                </Field>
+                <Field label="Model">
+                  <Inp value={v.model} onChange={val => {
+                    fleetSet(v.id, "model", val);
+                    const spec = lookupMachineSpec(v.make, val, v.vehicle_type);
+                    if (spec?.protocol) fleetSet(v.id, "protocol", spec.protocol);
+                  }} placeholder="e.g. 793F" />
+                </Field>
                 <Field label="Serial Number"><Inp value={v.serial} onChange={val => fleetSet(v.id, "serial", val)} placeholder="e.g. CAT793F-00123" /></Field>
                 <Field label="Asset / Unit ID (must match dispatch system)"><Inp value={v.asset_id} onChange={val => fleetSet(v.id, "asset_id", val)} placeholder="e.g. HT-047" /></Field>
                 <Field label="Vehicle Type"><Sel value={v.vehicle_type} onChange={val => fleetSet(v.id, "vehicle_type", val)} options={VEHICLE_TYPES} /></Field>
                 <Field label="Year"><Inp value={v.year} onChange={val => fleetSet(v.id, "year", val)} placeholder="e.g. 2019" /></Field>
-                <Field label="Telemetry Protocol"><Sel value={v.protocol} onChange={val => fleetSet(v.id, "protocol", val)} options={PROTOCOLS} placeholder="Select if known..." /></Field>
+                <Field label="CAN / Telemetry Protocol (auto-filled from OEM + Model)"><Sel value={v.protocol} onChange={val => fleetSet(v.id, "protocol", val)} options={PROTOCOLS} placeholder="Auto-detected or select..." /></Field>
                 <Field label="Payload Sensor?">
                   <Sel value={v.payload_sensor} onChange={val => fleetSet(v.id, "payload_sensor", val)} options={[{value:"yes_oem",label:"Yes — OEM system"},{value:"yes_third",label:"Yes — 3rd party"},{value:"no",label:"No"}]} />
                 </Field>
@@ -1001,8 +1212,37 @@ function SectionFleet({ fleet, fleetAdd, fleetSet, fleetDel, fleetDup, handleCSV
                   <Sel value={v.tpms} onChange={val => fleetSet(v.id, "tpms", val)} options={[{value:"yes",label:"Yes"},{value:"no",label:"No"}]} />
                 </Field>
               </div>
-              <Field label="O&M Manual — paste document link (SymX will extract sensor & protocol list)">
-                <Inp value={v.manual_url} onChange={val => fleetSet(v.id, "manual_url", val)} placeholder="https://... or 'will email separately'" />
+              {/* OEM Manual: link + upload + diagnostic photo */}
+              <div className="grid2" style={{ marginTop:10 }}>
+                <Field label="OEM Manual — link or note">
+                  <Inp value={v.manual_url} onChange={val => fleetSet(v.id, "manual_url", val)} placeholder="https://... or 'will email separately'" />
+                </Field>
+                <Field label="OEM Manual — upload file (PDF, max 5MB)">
+                  <label style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer" }}>
+                    <div className="upload-btn">📄 {v.manual_file ? `✓ ${v.manual_file_name || "Uploaded"}` : "Choose PDF"}</div>
+                    <input type="file" accept=".pdf,.doc,.docx" style={{ display:"none" }}
+                      onChange={e => {
+                        const file = e.target.files[0]; if (!file) return;
+                        if (file.size > 5*1024*1024) { alert("Max 5MB. Use link instead."); return; }
+                        const r = new FileReader(); r.onload = () => { fleetSet(v.id, "manual_file", r.result); fleetSet(v.id, "manual_file_name", file.name); }; r.readAsDataURL(file);
+                      }} />
+                  </label>
+                </Field>
+              </div>
+              <Field label="📸 Diagnostic port photo — helps SymX confirm CAN connector type (tap camera icon on mobile)">
+                <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
+                  <label style={{ cursor:"pointer" }}>
+                    <div className="upload-btn">📷 Take / Upload Photo</div>
+                    <input type="file" accept="image/*" capture="environment" style={{ display:"none" }}
+                      onChange={e => { const file = e.target.files[0]; if (!file) return; const r = new FileReader(); r.onload = () => fleetSet(v.id, "diag_photo", r.result); r.readAsDataURL(file); }} />
+                  </label>
+                  {v.diag_photo && (
+                    <div style={{ position:"relative" }}>
+                      <img src={v.diag_photo} alt="Diag port" style={{ width:80, height:60, objectFit:"cover", borderRadius:6, border:"1px solid var(--border)" }} />
+                      <button onClick={() => fleetSet(v.id, "diag_photo", null)} style={{ position:"absolute",top:-6,right:-6,width:18,height:18,borderRadius:"50%",background:"var(--red)",border:"none",color:"white",fontSize:10,cursor:"pointer" }}>✕</button>
+                    </div>
+                  )}
+                </div>
               </Field>
             </div>
           ))}
@@ -1038,17 +1278,10 @@ function SectionConnectivity({ data, set, mineType, isCritical }) {
             <Inp value={data.ap_count} onChange={v => set("ap_count", v)} placeholder="e.g. 12" />
           </Field>
         </div>
-        <Field label="AP Coverage Zones (check all that apply)">
-          <div className="checkbox-group">
-            {["Loading Zone","Dump / Grizzly","Workshop / Maintenance","Main Haul Road","Fuel Bay","Portal / Adit","Underground Levels","Office / Control Room"].map(z => (
-              <label key={z} className="checkbox-label">
-                <input type="checkbox"
-                  checked={(data.ap_zones || []).includes(z)}
-                  onChange={e => { const cur = data.ap_zones || []; set("ap_zones", e.target.checked ? [...cur, z] : cur.filter(x => x !== z)); }} />
-                {z}
-              </label>
-            ))}
-          </div>
+        <Field label="Coverage zones — describe where WiFi is available and where it is NOT (be specific)">
+          <textarea className="inp" rows={3} value={data.ap_zones_text || ""} onChange={e => set("ap_zones_text", e.target.value)}
+            placeholder="e.g. WiFi covers workshop, fuel bay, and first 2km of main haul road. No coverage on ramp below Level 3 or near crusher area." />
+          <div style={{ fontSize:11, color:"var(--text4)", marginTop:4 }}>Include partial coverage — many haul roads have WiFi on some sections. Ajay will use this to plan AP placement before arriving on-site.</div>
         </Field>
         <div className="info-box" style={{ marginTop: 12 }}>
           <strong>🔐 Credentials:</strong> WiFi passwords and network credentials should be shared securely — your SymX implementation lead will request these via an encrypted channel before installation, not through this form.
@@ -1225,13 +1458,13 @@ function SectionIntegrations({ data, set }) {
       <div className="card">
         <div className="grid2">
           <Field label="Fleet Management / Dispatch System (FMS)">
-            <Sel value={data.fms} onChange={v => set("fms", v)} options={["Caterpillar MineStar","Wenco","Modular Mining","Hexagon MineProtect","Manual Radio","None","Other"]} />
+            <Sel value={data.fms} onChange={v => set("fms", v)} options={["Caterpillar MineStar","Wenco","Modular Mining","Hexagon MineProtect","Micromine","Deswik","RPMGlobal","Manual Radio","None","Other — specify below"]} />
           </Field>
           <Field label="CMMS / Maintenance System">
-            <Sel value={data.cmms} onChange={v => set("cmms", v)} options={["SAP PM","IBM Maximo","Pronto","JDE","Oracle eAM","Infor EAM","Excel / Manual","None","Other"]} />
+            <Sel value={data.cmms} onChange={v => set("cmms", v)} options={["SAP PM","IBM Maximo","Pronto","JDE","Oracle eAM","Infor EAM","AssetPlanner","Fiix","Excel / Manual","None","Other — specify below"]} />
           </Field>
           <Field label="ERP System">
-            <Sel value={data.erp} onChange={v => set("erp", v)} options={["SAP S/4HANA","Oracle ERP","JDE","Infor","Custom","Excel / Manual","None","Other"]} />
+            <Sel value={data.erp} onChange={v => set("erp", v)} options={["SAP S/4HANA","Oracle ERP","JDE","Infor ERP","Microsoft Dynamics","Custom-built","Excel / Manual","None","Other — specify below"]} />
           </Field>
           <Field label="Production System (AS400, Deswik, etc.)"><Inp value={data.production_system} onChange={v => set("production_system", v)} placeholder="e.g. AS400, Deswik, Surpac" /></Field>
           <Field label="Fuel Management"><Inp value={data.fuel_system} onChange={v => set("fuel_system", v)} placeholder="e.g. WEX, OPW, manual" /></Field>
@@ -1253,7 +1486,7 @@ function SectionDocuments({ data, set }) {
   const docs = [
     { key: "doc_fleet_list",   label: "Fleet List / Asset Register (Excel or CSV)", note: "Vehicle ID, make, model, serial" },
     { key: "doc_site_map",     label: "Site Map / Mine Layout (PDF or CAD)",         note: "Geo-fenced zones, AP locations" },
-    { key: "doc_om_manuals",   label: "O&M Manuals — primary vehicle models (PDF)",  note: "AI extracts full sensor & protocol lists" },
+    { key: "doc_om_manuals",   label: "OEM Manuals — primary vehicle models (PDF)",  note: "AI extracts full sensor & protocol lists" },
     { key: "doc_work_orders",  label: "Historical Work Orders — last 12 months",     note: "Required for X.Parts health model training" },
     { key: "doc_contract",     label: "Contract / Purchase Order Reference",         note: "For billing milestone and go-live sign-off" },
     { key: "doc_network_diagram", label: "Network / AP Diagram",                    note: "SSID, AP locations, coverage zones" },
@@ -1261,9 +1494,9 @@ function SectionDocuments({ data, set }) {
   return (
     <div>
       <SectionHeader icon="📄" title="Documents & Manuals" tag="customer"
-        subtitle="Share links or confirm documents will be emailed. O&M manuals are parsed by SymX to extract the full sensor list and communication protocols for each machine." />
+        subtitle="Share links or confirm documents will be emailed. OEM manuals are parsed by SymX to extract the full sensor list and communication protocols for each machine." />
       <div className="card">
-        <div className="ai-note">⚡ SymX reads O&M manuals and extracts sensor lists, CAN protocol maps, and maintenance intervals — automatically. Paste a link or confirm email delivery.</div>
+        <div className="ai-note">⚡ SymX reads OEM manuals and extracts sensor lists, CAN protocol maps, and maintenance intervals — automatically. Paste a link or confirm email delivery.</div>
         {docs.map(d => (
           <div key={d.key} className="doc-row">
             <div className="doc-info">
@@ -1459,7 +1692,21 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
     </div>
   );
 
-  if (aiOutput.error) return <div className="card" style={{ color: "#f87171" }}>{aiOutput.message}</div>;
+  if (aiOutput.error) return (
+    <div className="card" style={{ borderColor:"var(--red)" }}>
+      <div style={{ color:"var(--red)", fontWeight:700, marginBottom:8 }}>⚠️ Intelligence Brief — Generation Failed</div>
+      <div style={{ color:"var(--text2)", fontSize:13, lineHeight:1.6, marginBottom:12 }}>{aiOutput.message}</div>
+      <div style={{ background:"var(--bg2)", border:"1px solid var(--border)", borderRadius:8, padding:"10px 14px", fontSize:12, color:"var(--text3)" }}>
+        <strong>Diagnosis checklist:</strong>
+        <div style={{ marginTop:6, display:"flex", flexDirection:"column", gap:4 }}>
+          <div>1. Netlify → Site config → Environment variables → confirm <code>ANTHROPIC_API_KEY</code> is set</div>
+          <div>2. Netlify → Deploys → trigger a fresh deploy after adding the key</div>
+          <div>3. Netlify → Functions → anthropic-proxy → check logs for the exact error</div>
+          <div>4. If key is set: confirm billing is enabled at console.anthropic.com</div>
+        </div>
+      </div>
+    </div>
+  );
 
   const dc = aiOutput.data_completeness || {};
   const roi = aiOutput.roi_model || {};
@@ -1713,40 +1960,56 @@ function SectionIntelligence({ aiOutput, aiLoading, fleet, stakeholders, soldPro
 const STYLES = `
   @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Space+Grotesk:wght@500;600;700&display=swap');
   *{box-sizing:border-box;margin:0;padding:0}
-  :root{--bg:#0a0f1a;--bg2:#07101d;--bg3:#0d1526;--border:#1a2f4a;--border2:#1e3a5f;--text:#e8edf5;--text2:#94a3b8;--text3:#64748b;--text4:#4a6080;--accent:#3b82f6;--accent2:#2563eb;--green:#34d399;--purple:#c084fc;--yellow:#fbbf24;--red:#f87171}
+
+  /* ── DARK THEME (default) ── */
+  :root{--bg:#0a0f1a;--bg2:#07101d;--bg3:#0d1526;--border:#1a2f4a;--border2:#1e3a5f;--text:#e8edf5;--text2:#94a3b8;--text3:#64748b;--text4:#4a6080;--accent:#3b82f6;--accent2:#2563eb;--green:#34d399;--purple:#c084fc;--yellow:#fbbf24;--red:#f87171;--card-bg:#0d1526;--header-bg:linear-gradient(135deg,#050c18,#0a1628)}
+
+  /* ── LIGHT THEME ── */
+  .theme-light{--bg:#f4f6fa;--bg2:#eef1f7;--bg3:#ffffff;--border:#d1d9e6;--border2:#b8c5d9;--text:#0f1928;--text2:#374151;--text3:#6b7280;--text4:#9ca3af;--accent:#2563eb;--accent2:#1d4ed8;--green:#059669;--purple:#7c3aed;--yellow:#d97706;--red:#dc2626;--card-bg:#ffffff;--header-bg:linear-gradient(135deg,#1e3a5f,#1d4ed8)}
+  .theme-light body{background:var(--bg)}
+  .theme-light .inp{background:#f9fafb;color:var(--text)}
+  .theme-light .inp:focus{border-color:var(--accent)}
+  .theme-light .card{background:#ffffff;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .theme-light .sidebar{background:#f0f4fa}
+  .theme-light .nav-btn.active{background:#dbeafe;border-color:#93c5fd;color:#1d4ed8}
+  .theme-light .product-card{background:#f9fafb}
+  .theme-light .product-card.selected{background:#eff6ff;border-color:#3b82f6}
+  .theme-light .progress-badge{background:#fff;border-color:var(--accent);color:var(--accent)}
+  .theme-light code{background:#e5e7eb;color:#1f2937}
+
   body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
   ::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:var(--bg)}::-webkit-scrollbar-thumb{background:#1e4a8a;border-radius:2px}
   .app{display:flex;flex-direction:column;height:100vh;overflow:hidden}
-  .header{background:linear-gradient(135deg,#050c18,#0a1628);border-bottom:1px solid var(--border);padding:12px 24px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;z-index:10}
-  .header-left{display:flex;align-items:center;gap:14px}
-  .logo{width:34px;height:34px;background:linear-gradient(135deg,#1d4ed8,#7c3aed);border-radius:8px;display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:white}
+  .header{background:var(--header-bg,linear-gradient(135deg,#050c18,#0a1628));border-bottom:1px solid var(--border);padding:12px 24px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;z-index:10}
+  .header-left{display:flex;align-items:center;gap:14px;min-width:0}
+  .logo{width:34px;height:34px;background:linear-gradient(135deg,#1d4ed8,#7c3aed);border-radius:8px;display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:white;flex-shrink:0}
   .logo-name{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px}
   .logo-sub{font-size:11px;color:var(--text4)}
-  .header-right{display:flex;align-items:center;gap:12px}
+  .header-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
   .save-badge{font-size:11px;color:var(--green);background:#0c2a1c;border:1px solid #1a4a30;border-radius:12px;padding:3px 10px}
   .progress-badge{background:var(--bg3);border:1px solid var(--border2);border-radius:16px;padding:4px 12px;font-size:12px;font-weight:600;color:var(--accent)}
   .layout{display:flex;flex:1;overflow:hidden}
   .sidebar{width:248px;background:var(--bg2);border-right:1px solid var(--border);padding:14px;overflow-y:auto;flex-shrink:0;display:flex;flex-direction:column;gap:0}
   .nav-group{margin-bottom:16px}
-  .nav-label{font-size:10px;font-weight:700;color:#334155;text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px;padding-left:12px}
-  .nav-btn{background:transparent;border:none;text-align:left;cursor:pointer;padding:8px 12px;border-radius:7px;transition:all .15s;width:100%;font-family:inherit;display:flex;align-items:center;gap:8px;color:var(--text3);font-size:12px;position:relative}
+  .nav-label{font-size:10px;font-weight:700;color:var(--text4);text-transform:uppercase;letter-spacing:.1em;margin-bottom:6px;padding-left:12px}
+  .nav-btn{background:transparent;border:none;text-align:left;cursor:pointer;padding:10px 12px;border-radius:7px;transition:all .15s;width:100%;font-family:inherit;display:flex;align-items:center;gap:8px;color:var(--text3);font-size:12px;min-height:44px}
   .nav-btn.active{background:#0d1f3c;border:1px solid #1e4a8a;color:#93c5fd;font-weight:600}
   .nav-btn:hover:not(.active){background:var(--bg3)}
   .nav-icon{font-size:13px;flex-shrink:0}
   .nav-text{flex:1}
   .nav-team{font-size:9px;color:var(--text4);white-space:nowrap}
   .sidebar-actions{margin-top:auto;padding:12px 4px 0}
-  .btn-submit{background:linear-gradient(135deg,#1d4ed8,#2563eb);color:white;border:none;border-radius:8px;padding:11px 20px;font-size:13px;font-weight:600;cursor:pointer;width:100%;font-family:inherit;transition:all .2s}
+  .btn-submit{background:linear-gradient(135deg,#1d4ed8,#2563eb);color:white;border:none;border-radius:8px;padding:11px 20px;font-size:13px;font-weight:600;cursor:pointer;width:100%;font-family:inherit;transition:all .2s;min-height:44px}
   .btn-submit:hover{background:linear-gradient(135deg,#2563eb,#3b82f6);transform:translateY(-1px)}
-  .submit-note{font-size:10px;color:#334155;text-align:center;margin-top:6px}
-  .btn-clear{background:transparent;border:none;font-size:10px;color:#334155;cursor:pointer;margin-top:8px;width:100%;text-align:center;font-family:inherit}
+  .submit-note{font-size:10px;color:var(--text4);text-align:center;margin-top:6px}
+  .btn-clear{background:transparent;border:none;font-size:10px;color:var(--text4);cursor:pointer;margin-top:8px;width:100%;text-align:center;font-family:inherit}
   .btn-clear:hover{color:var(--text3)}
   .slack-badge{background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 12px;display:flex;align-items:center;gap:10px;margin-top:12px}
   .slack-badge.sent{border-color:#1a4a30;background:#0c2a1c}
   .slack-badge.error{border-color:#3a1a1a;background:#1a0a0a}
   .slack-icon{font-size:18px}
   .slack-text{font-size:11px;color:var(--text3);line-height:1.4}
-  .content{flex:1;overflow-y:auto;padding:24px 32px}
+  .content{flex:1;overflow-y:auto;padding:24px 32px;-webkit-overflow-scrolling:touch}
   .section-header{margin-bottom:22px}
   .sh-top{display:flex;align-items:center;gap:12px;margin-bottom:6px}
   .sh-icon{font-size:26px}
@@ -1758,59 +2021,59 @@ const STYLES = `
   .tag-ai{background:#2d1a4a;color:var(--purple);border:1px solid #4a2a6a}
   .card{background:var(--bg3);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:14px}
   .card-header-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
-  .card-num{font-size:12px;font-weight:700;color:#60a5fa}
-  .card-section-title{font-size:12px;font-weight:700;color:#60a5fa;margin-bottom:14px}
+  .card-num{font-size:12px;font-weight:700;color:var(--accent)}
+  .card-section-title{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:14px}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:13px}
   .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:13px}
-  @media(max-width:900px){.grid3{grid-template-columns:1fr 1fr}}
-  @media(max-width:640px){.grid2,.grid3{grid-template-columns:1fr}}
   .field{margin-bottom:2px}
   .field-label,.label{font-size:11px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px;display:block}
   .req{color:var(--red);margin-left:3px}
-  .inp{background:var(--bg2);border:1px solid var(--border);border-radius:7px;color:var(--text);padding:9px 12px;width:100%;font-size:13px;transition:border-color .15s;font-family:inherit}
+  .inp{background:var(--bg2);border:1px solid var(--border);border-radius:7px;color:var(--text);padding:9px 12px;width:100%;font-size:14px;transition:border-color .15s;font-family:inherit;min-height:44px}
   .inp:focus{outline:none;border-color:var(--accent)}
   .inp::placeholder{color:var(--text4)}
   select.inp option{background:var(--bg2)}
   textarea.inp{resize:vertical;min-height:60px}
-  .btn-primary{background:linear-gradient(135deg,#1d4ed8,#2563eb);color:white;border:none;border-radius:7px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s}
+  .btn-primary{background:linear-gradient(135deg,#1d4ed8,#2563eb);color:white;border:none;border-radius:7px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s;min-height:44px}
   .btn-primary:hover{transform:translateY(-1px)}
-  .btn-ghost{background:transparent;color:var(--text3);border:1px solid var(--border);border-radius:7px;padding:9px 16px;font-size:13px;cursor:pointer;font-family:inherit;transition:all .15s}
+  .btn-ghost{background:transparent;color:var(--text3);border:1px solid var(--border);border-radius:7px;padding:9px 16px;font-size:13px;cursor:pointer;font-family:inherit;transition:all .15s;min-height:44px}
   .btn-ghost:hover{border-color:var(--accent);color:var(--text)}
   .btn-ghost:disabled{opacity:.3;cursor:not-allowed}
-  .btn-remove{background:transparent;border:1px solid #3a1a1a;border-radius:5px;color:#f87171;font-size:11px;padding:3px 8px;cursor:pointer;font-family:inherit}
+  .btn-remove{background:transparent;border:1px solid #3a1a1a;border-radius:5px;color:var(--red);font-size:11px;padding:5px 10px;cursor:pointer;font-family:inherit;min-height:36px}
   .btn-remove:hover{background:#1a0a0a}
-  .btn-add{background:transparent;border:1px dashed var(--border2);border-radius:8px;color:var(--text3);font-size:13px;padding:12px;width:100%;cursor:pointer;font-family:inherit;transition:all .15s;margin-top:4px}
+  .btn-add{background:transparent;border:1px dashed var(--border2);border-radius:8px;color:var(--text3);font-size:13px;padding:14px;width:100%;cursor:pointer;font-family:inherit;transition:all .15s;margin-top:4px;min-height:44px}
   .btn-add:hover{border-color:var(--accent);color:var(--text)}
-  .btn-micro{background:var(--bg2);border:1px solid var(--border);border-radius:5px;color:var(--text3);font-size:11px;padding:3px 8px;cursor:pointer;font-family:inherit}
+  .btn-micro{background:var(--bg2);border:1px solid var(--border);border-radius:5px;color:var(--text3);font-size:11px;padding:5px 10px;cursor:pointer;font-family:inherit;min-height:36px}
   .btn-micro:hover{border-color:var(--accent);color:var(--text)}
   .link-btn{background:none;border:none;color:var(--accent);cursor:pointer;font-family:inherit;font-size:13px;text-decoration:underline;padding:0}
-  .nav-footer{display:flex;justify-content:space-between;margin-top:28px;padding-top:18px;border-top:1px solid var(--border)}
+  .nav-footer{display:flex;justify-content:space-between;margin-top:28px;padding-top:18px;border-top:1px solid var(--border);gap:10px}
   .product-grid{display:flex;flex-direction:column;gap:9px;margin-bottom:14px}
   .product-card{background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:13px 16px;cursor:pointer;display:flex;align-items:center;gap:13px;transition:all .15s}
   .product-card.selected{border-color:#2563eb;background:#0d1f3c}
   .product-card:hover{border-color:var(--border2)}
-  .pc-check{width:20px;height:20px;border-radius:4px;border:2px solid #334155;background:transparent;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;color:white}
+  .pc-check{width:22px;height:22px;border-radius:4px;border:2px solid #334155;background:transparent;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;color:white}
   .product-card.selected .pc-check{background:#2563eb;border-color:#2563eb}
-  .pc-body{flex:1}
+  .pc-body{flex:1;min-width:0}
   .pc-name{font-family:'Space Grotesk',sans-serif;font-size:14px;font-weight:700;color:var(--text2)}
   .product-card.selected .pc-name{color:#93c5fd}
   .pc-desc{font-size:12px;color:var(--text4);margin-top:2px}
-  .pc-hw{font-size:11px;color:#334155;text-align:right;max-width:160px;line-height:1.4}
+  .pc-hw{font-size:11px;color:var(--text3);text-align:right;width:200px;flex-shrink:0;line-height:1.4}
   .info-box{background:#0c1f35;border:1px solid var(--border2);border-radius:8px;padding:10px 14px;font-size:12px;color:#60a5fa}
+  .theme-light .info-box{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8}
   .warning-box{background:#1a1200;border:1px solid #4a3a00;border-radius:8px;padding:10px 14px;font-size:12px;color:var(--yellow)}
   .checkbox-group{display:flex;flex-wrap:wrap;gap:10px;margin-top:4px}
-  .checkbox-label{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);cursor:pointer}
-  .toggle-bar{display:flex;align-items:center;gap:8px;margin-bottom:14px}
-  .toggle-btn{background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:7px 14px;font-size:12px;color:var(--text3);cursor:pointer;font-family:inherit;transition:all .15s}
+  .checkbox-label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text2);cursor:pointer;min-height:36px}
+  .toggle-bar{display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .toggle-btn{background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:9px 14px;font-size:12px;color:var(--text3);cursor:pointer;font-family:inherit;transition:all .15s;min-height:40px}
   .toggle-btn.active{border-color:var(--accent);color:var(--accent);background:#0c1f35}
   .fleet-count{font-size:12px;color:var(--text4);margin-left:auto}
   .csv-hint{font-size:11px;color:var(--text4);margin-bottom:8px}
   .csv-area{font-family:monospace;font-size:12px}
   .error-msg{color:var(--red);font-size:12px;margin-top:6px}
-  .vehicle-card{}
-  .doc-row{display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--border)}
+  .upload-btn{background:var(--bg2);border:1px solid var(--border);border-radius:7px;padding:9px 14px;font-size:13px;color:var(--text2);cursor:pointer;transition:all .15s;white-space:nowrap;display:inline-block;min-height:44px;display:flex;align-items:center}
+  .upload-btn:hover{border-color:var(--accent);color:var(--text)}
+  .doc-row{display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
   .doc-row:last-child{border-bottom:none}
-  .doc-info{min-width:260px}
+  .doc-info{min-width:220px;flex:1}
   .doc-label{font-size:13px;color:var(--text);font-weight:500}
   .doc-note{font-size:11px;color:var(--text4);margin-top:2px}
   .ai-note{background:#2d1a4a;border:1px solid #4a2a6a;border-radius:8px;padding:10px 14px;font-size:12px;color:var(--purple);margin-bottom:14px}
@@ -1829,7 +2092,7 @@ const STYLES = `
   .scope-label{font-size:11px;color:var(--text4);margin-top:4px}
   .checklist-row{display:flex;align-items:flex-start;gap:10px;padding:8px 0;font-size:13px;color:var(--text2)}
   .checklist-row.small{font-size:12px}
-  .check{margin-top:2px;flex-shrink:0;accent-color:var(--accent)}
+  .check{margin-top:2px;flex-shrink:0;accent-color:var(--accent);width:16px;height:16px}
   .mono-task{font-size:12px;color:var(--text3);font-family:monospace}
   .purple-card{border-color:#4a2a6a;background:#1a0d2a}
   .tag-row{display:flex;flex-wrap:wrap;gap:8px}
@@ -1843,23 +2106,25 @@ const STYLES = `
   .ai-empty{text-align:center;padding:60px 20px}
   .ai-empty h3{font-family:'Space Grotesk',sans-serif;font-size:18px;color:var(--text3);margin:12px 0 8px}
   .ai-empty p{font-size:13px;color:#334155}
-  .slack-status-card{border-radius:8px;padding:11px 14px;margin-bottom:14px;font-size:12px;font-weight:500}
+  .slack-status-card{border-radius:8px;padding:11px 14px;font-size:12px;font-weight:500}
   .slack-status-card.sent{background:#0c2a1c;border:1px solid #1a4a30;color:var(--green)}
   .slack-status-card.error{background:#1a0d0d;border:1px solid #3a1a1a;color:var(--yellow)}
   .slack-status-card.sending{background:var(--bg3);border:1px solid var(--border);color:var(--text3)}
   .roi-box{background:#0c2340;border:1px solid #1e4a8a;border-radius:8px;padding:12px 14px;margin-top:14px}
+  .theme-light .roi-box{background:#eff6ff;border-color:#3b82f6}
   .roi-label{font-size:10px;font-weight:700;color:#60a5fa;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}
   .roi-text{font-size:14px;color:#93c5fd}
   .org-grid{display:flex;flex-wrap:wrap;gap:10px}
   .org-card{padding:10px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;min-width:170px}
   .org-name{font-size:13px;font-weight:600;color:var(--text)}
   .org-role{font-size:11px;color:#60a5fa;margin-top:3px}
-  .org-dept{font-size:10px;color:#334155;margin-top:3px}
+  .org-dept{font-size:10px;color:var(--text4);margin-top:3px}
   .complexity-badge{font-size:15px;font-weight:700}
   .complexity-badge.high{color:var(--red)}
   .complexity-badge.medium{color:var(--yellow)}
   .complexity-badge.low{color:var(--green)}
   .rec-box{background:#0d1f3c;border:1px solid #1e4a8a;border-radius:8px;padding:12px 16px;font-size:16px;font-weight:700;color:#93c5fd;font-family:'Space Grotesk',sans-serif}
+  .theme-light .rec-box{background:#eff6ff;border-color:#3b82f6;color:#1d4ed8}
   .team-block{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:12px}
   .team-header{display:flex;align-items:center;gap:10px;margin-bottom:12px}
   .team-avatar{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex-shrink:0}
@@ -1873,24 +2138,62 @@ const STYLES = `
   .risk-sev.low{background:#0a2a10;color:var(--green)}
   .risk-risk{font-size:13px;color:var(--text);font-weight:500}
   .risk-mit{font-size:12px;color:var(--text4)}
+  .timeline-grid{display:flex;flex-wrap:wrap;gap:10px}
+  .timeline-card{padding:10px 16px;background:var(--bg2);border:1px solid var(--border);border-radius:8px}
+  .timeline-key{font-size:10px;color:var(--text4);text-transform:uppercase;letter-spacing:.05em}
+  .timeline-val{font-size:14px;font-weight:700;color:#93c5fd;margin-top:4px;font-family:'Space Grotesk',sans-serif}
   .nav-score-wrap{display:flex;align-items:center;gap:4px;flex-shrink:0}
   .nav-score{font-size:10px;font-weight:700;padding:1px 6px;border-radius:10px;min-width:32px;text-align:center}
   .nav-score.complete{background:#0c2a1c;color:var(--green);border:1px solid #1a4a30}
   .nav-score.partial{background:#1a1200;color:var(--yellow);border:1px solid #4a3000}
-  .nav-score.empty{background:#1a0808;color:#f87171;border:1px solid #3a1010}
+  .nav-score.empty{background:#1a0808;color:var(--red);border:1px solid #3a1010}
   .nav-warn-dot{font-size:10px;color:var(--yellow)}
   .nav-btn.nav-critical{border-left:2px solid var(--yellow) !important}
   .critical-banner{background:#1a1000;border:1px solid #4a3000;border-radius:8px;padding:10px 12px;font-size:11px;color:var(--yellow);margin-bottom:10px;line-height:1.5}
   .critical-section-warning{background:#1a1000;border:1px solid #5a3500;border-radius:10px;padding:14px 16px;font-size:13px;color:#fbbf24;margin-bottom:18px;line-height:1.6}
   .critical-section-warning strong{color:#fcd34d}
-  .suggest-banner{background:#1a0d2a;border:1px solid #4a2a6a;border-radius:10px;padding:14px 16px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:13px;color:#c084fc}
-  .btn-suggest{background:linear-gradient(135deg,#6d28d9,#7c3aed);color:white;border:none;border-radius:7px;padding:9px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap;flex-shrink:0}
+  .suggest-banner{background:#1a0d2a;border:1px solid #4a2a6a;border-radius:10px;padding:14px 16px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:13px;color:var(--purple);flex-wrap:wrap}
+  .btn-suggest{background:linear-gradient(135deg,#6d28d9,#7c3aed);color:white;border:none;border-radius:7px;padding:9px 16px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap;flex-shrink:0;min-height:40px}
   .btn-suggest:hover{background:linear-gradient(135deg,#7c3aed,#8b5cf6)}
   .symx-tag{display:inline-block;background:#2d1a4a;color:var(--purple);border:1px solid #4a2a6a;border-radius:10px;font-size:9px;font-weight:700;padding:1px 7px;margin-left:6px;vertical-align:middle}
   .inp-suggested{border-color:#4a2a6a !important;color:var(--purple) !important}
-  .inp-suggested:focus{border-color:#7c3aed !important}
-  .timeline-grid{display:flex;flex-wrap:wrap;gap:10px}
-  .timeline-card{padding:10px 16px;background:var(--bg2);border:1px solid var(--border);border-radius:8px}
-  .timeline-key{font-size:10px;color:var(--text4);text-transform:uppercase;letter-spacing:.05em}
-  .timeline-val{font-size:14px;font-weight:700;color:#93c5fd;margin-top:4px;font-family:'Space Grotesk',sans-serif}
+  code{font-family:monospace;font-size:12px;background:var(--bg2);padding:2px 6px;border-radius:4px;color:var(--yellow)}
+
+  /* ── MOBILE RESPONSIVE ── */
+  @media(max-width:900px){.grid3{grid-template-columns:1fr 1fr}}
+  @media(max-width:640px){
+    .grid2,.grid3{grid-template-columns:1fr}
+    .layout{flex-direction:column}
+    .sidebar{width:100%;height:auto;flex-direction:row;overflow-x:auto;border-right:none;border-bottom:1px solid var(--border);padding:8px;flex-shrink:0}
+    .sidebar > *{display:none}
+    .sidebar .sidebar-actions{display:flex;flex-direction:row;gap:8px;margin-top:0;padding:0;align-items:center;min-width:max-content}
+    .sidebar .btn-submit{white-space:nowrap;padding:8px 14px;font-size:12px}
+    .mobile-nav{display:flex !important}
+    .content{padding:14px 16px}
+    .header{padding:10px 14px}
+    .logo-sub{display:none}
+    .header-right .save-badge{display:none}
+    .pc-hw{display:none}
+    .sh-title{font-size:16px}
+    .sh-icon{font-size:20px}
+    .upload-btn{font-size:12px;padding:8px 12px}
+    .nav-footer{flex-direction:column}
+    .nav-footer .btn-ghost,.nav-footer .btn-primary,.nav-footer .btn-submit{width:100%}
+  }
+
+  /* ── MOBILE BOTTOM NAV ── */
+  .mobile-nav{display:none;position:fixed;bottom:0;left:0;right:0;background:var(--bg2);border-top:1px solid var(--border);z-index:50;padding:8px 4px;padding-bottom:max(8px,env(safe-area-inset-bottom))}
+  .mobile-nav-inner{display:flex;justify-content:space-around;max-width:480px;margin:0 auto}
+  .mob-nav-btn{display:flex;flex-direction:column;align-items:center;gap:2px;background:none;border:none;color:var(--text4);cursor:pointer;font-family:inherit;padding:6px 10px;border-radius:8px;transition:all .15s;flex:1;min-height:48px}
+  .mob-nav-btn.active{color:var(--accent)}
+  .mob-nav-icon{font-size:18px}
+  .mob-nav-label{font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+
+  /* ── SYMBOT GAMIFICATION ── */
+  .symbot-bar{background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;align-items:center;gap:12px}
+  .symbot-mascot{font-size:24px;flex-shrink:0}
+  .symbot-msg{font-size:12px;color:var(--text2);flex:1}
+  .symbot-progress{height:6px;background:var(--border);border-radius:3px;flex:1;overflow:hidden}
+  .symbot-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--green));transition:width .5s ease;border-radius:3px}
 `;
+
